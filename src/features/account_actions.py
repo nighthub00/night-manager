@@ -32,6 +32,7 @@ import features.discord_alerts as discord_alerts
 import features.headless_manager as headless_manager_mod
 import features.presence as presence_mod
 import features.settings_store as settings_store_mod
+import features.window_grid as window_grid_mod
 from utils.app_paths import get_app_dir, get_data_dir
 
 # Paths
@@ -1023,6 +1024,8 @@ _afk_interval: int = 10          # minutes
 _afk_tooltip_enabled: bool = True
 _afk_only_when_idle: bool = True
 _afk_last_injected_tick: int = 0
+# True while a pass has Roblox windows out of place, so the client layout keeps its hands off.
+_afk_pass_active: bool = False
 
 _afk_tooltip_callback: Callable[[str | None, int, int], None] | None = None
 
@@ -1038,6 +1041,9 @@ _AFK_MOUSEEVENTF_RIGHTUP = 0x0010
 _AFK_MOUSEEVENTF_MIDDLEDOWN = 0x0020
 _AFK_MOUSEEVENTF_MIDDLEUP = 0x0040
 _AFK_MOUSEEVENTF_WHEEL = 0x0800
+_AFK_MOUSEEVENTF_MOVE = 0x0001
+_AFK_MOUSEEVENTF_ABSOLUTE = 0x8000
+_AFK_MOUSEEVENTF_VIRTUALDESK = 0x4000
 _AFK_MOUSEEVENTF_XDOWN = 0x0080
 _AFK_MOUSEEVENTF_XUP = 0x0100
 _AFK_WHEEL_DELTA = 120
@@ -1147,12 +1153,12 @@ def _afk_keyboard_input(virtual_key: int, key_up: bool, extended: bool) -> _AfkI
     )
 
 
-def _afk_mouse_input(flags: int, mouse_data: int = 0) -> _AfkInput:
+def _afk_mouse_input(flags: int, mouse_data: int = 0, dx: int = 0, dy: int = 0) -> _AfkInput:
     return _AfkInput(
         input_type=_AFK_INPUT_MOUSE,
         mouse=_AfkMouseInput(
-            dx=0,
-            dy=0,
+            dx=dx,
+            dy=dy,
             mouse_data=mouse_data,
             flags=flags,
             time=0,
@@ -1228,6 +1234,45 @@ def _get_afk_virtual_key(action_key: str) -> tuple[int, bool] | None:
         if translated != -1:
             return translated & 0xFF, False
     return None
+
+
+_AFK_MOUSE_ACTIONS = {"lmb", "rmb", "mmb", "mback", "mfwd", "scroll_up", "scroll_down"}
+
+
+def _is_afk_mouse_action(action_key: str) -> bool:
+    return str(action_key or "").lower() in _AFK_MOUSE_ACTIONS
+
+
+def _afk_move_cursor(x: int, y: int) -> bool:
+    """Put the cursor at a screen point the way a real mouse does.
+
+    Roblox ignores SetCursorPos for where a click lands; it follows SendInput moves.
+    """
+    metrics = ctypes.windll.user32.GetSystemMetrics
+    left, top = metrics(76), metrics(77)  # SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN
+    width, height = max(2, metrics(78)), max(2, metrics(79))
+    return _send_afk_input(_afk_mouse_input(
+        _AFK_MOUSEEVENTF_MOVE | _AFK_MOUSEEVENTF_ABSOLUTE | _AFK_MOUSEEVENTF_VIRTUALDESK,
+        dx=round((x - left) * 65535 / (width - 1)),
+        dy=round((y - top) * 65535 / (height - 1)),
+    ))
+
+
+def _afk_click_point(hwnd: int, x_percent: float = 50, y_percent: float = 50) -> tuple[int, int] | None:
+    """A point inside the window's picture, as percentages of its width and height."""
+    try:
+        _, _, width, height = win32gui.GetClientRect(hwnd)
+        if width <= 0 or height <= 0:
+            return None
+        x = round((width - 1) * max(0.0, min(100.0, float(x_percent))) / 100)
+        y = round((height - 1) * max(0.0, min(100.0, float(y_percent))) / 100)
+        return win32gui.ClientToScreen(hwnd, (x, y))
+    except Exception:
+        return None
+
+
+def afk_pass_active() -> bool:
+    return _afk_pass_active
 
 
 def _perform_afk_action(action_key: str, press_count: int) -> bool:
@@ -1359,15 +1404,49 @@ def _get_afk_window_states(pids: set[int]) -> list[dict]:
             placement = win32gui.GetWindowPlacement(hwnd)
         except Exception:
             placement = None
+        # SetWindowPlacement alone can't put back a window smaller than Roblox's minimum
+        # (~800x630): Roblox clamps it on the way. Keep the exact frame to place it after.
+        frame = None
+        try:
+            if visible and not win32gui.IsIconic(hwnd) and not ctypes.windll.user32.IsZoomed(hwnd):
+                frame = window_grid_mod.frame_rect(hwnd)
+        except Exception:
+            frame = None
         states.append({
             "pid": pid,
             "hwnd": hwnd,
             "placement": placement,
+            "frame": frame,
             "visible": visible,
             "headless_hidden": pid in hidden_pids,
         })
 
     return states
+
+
+def _afk_frame_drifted(hwnd: int, frame) -> bool:
+    try:
+        current = window_grid_mod.frame_rect(hwnd)
+    except Exception:
+        return False
+    return any(abs(a - b) > 2 for a, b in zip(current, frame))
+
+
+def _restore_afk_window_frames(states: list[dict]) -> int:
+    """Put windows back to the exact frame they had, below Roblox's minimum size too."""
+    drifted = 0
+    for state in states:
+        hwnd, frame = state["hwnd"], state.get("frame")
+        if not frame or not win32gui.IsWindow(hwnd) or win32gui.IsIconic(hwnd):
+            continue
+        if not _afk_frame_drifted(hwnd, frame):
+            continue
+        drifted += 1
+        try:
+            window_grid_mod.place_frame(hwnd, frame)
+        except Exception as exc:
+            print(f"[Anti-AFK] Couldn't put window 0x{hwnd:08X} back to its size: {exc}")
+    return drifted
 
 
 def _restore_afk_window_states(states: list[dict], original_hwnd: int) -> None:
@@ -1389,6 +1468,11 @@ def _restore_afk_window_states(states: list[dict], original_hwnd: int) -> None:
                 win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
             except Exception:
                 pass
+
+    # Roblox may still be re-laying out from the restore; check once more after a beat.
+    if _restore_afk_window_frames(states):
+        time.sleep(0.35)
+        _restore_afk_window_frames(states)
 
     if original_hwnd and win32gui.IsWindow(original_hwnd):
         _focus_afk_window(original_hwnd)
@@ -1444,6 +1528,7 @@ def trigger_anti_afk() -> bool:
 
 
 def _afk_worker():
+    global _afk_pass_active
     user32 = ctypes.windll.user32
     next_wait_seconds = max(60, _afk_interval * 60)
 
@@ -1518,6 +1603,19 @@ def _afk_worker():
             successful_actions = 0
             pass_started = ctypes.windll.kernel32.GetTickCount()
             interrupted = False
+            # "In place" (default): each window keeps its size and a click lands in the
+            # middle of it. "Maximize" is the old way: full screen, click under the cursor.
+            maximize = bool(get_ui_setting("anti_afk_maximize", False))
+            click_in_place = _is_afk_mouse_action(_afk_key) and not maximize
+            click_x = get_ui_setting("anti_afk_click_x", 50)
+            click_y = get_ui_setting("anti_afk_click_y", 50)
+            original_cursor = None
+            if click_in_place:
+                try:
+                    original_cursor = win32gui.GetCursorPos()
+                except Exception:
+                    pass  # locked workstation: nothing to put back
+            _afk_pass_active = True
             try:
                 for state in window_states:
                     if _afk_stop_event.is_set():
@@ -1538,7 +1636,10 @@ def _afk_worker():
 
                     try:
                         win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
-                        win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+                        if maximize:
+                            win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+                        elif win32gui.IsIconic(hwnd):
+                            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
                     except Exception:
                         pass
 
@@ -1550,6 +1651,18 @@ def _afk_worker():
                             f"0x{hwnd:08X} for PID {pid}"
                         )
                         continue
+
+                    if click_in_place:
+                        point = _afk_click_point(hwnd, click_x, click_y)
+                        if not point or not _afk_move_cursor(*point):
+                            print(
+                                f"[Anti-AFK] Could not put the cursor on Roblox window "
+                                f"0x{hwnd:08X} for PID {pid}"
+                            )
+                            continue
+                        # Roblox reads the new hover position before it takes a click.
+                        if _afk_stop_event.wait(0.3):
+                            break
 
                     if not _perform_afk_action(_afk_key, _afk_press_count):
                         print(
@@ -1564,7 +1677,12 @@ def _afk_worker():
                         f"0x{hwnd:08X} for PID {pid}"
                     )
             finally:
-                _restore_afk_window_states(window_states, original_hwnd)
+                try:
+                    _restore_afk_window_states(window_states, original_hwnd)
+                    if original_cursor is not None:
+                        ctypes.windll.user32.SetCursorPos(*original_cursor)
+                finally:
+                    _afk_pass_active = False
 
             if interrupted:
                 next_wait_seconds = _AFK_BUSY_RETRY_SECONDS

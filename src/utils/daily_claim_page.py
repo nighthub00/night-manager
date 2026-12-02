@@ -43,8 +43,8 @@ from features.daily_claim.models import CLAIM_METHODS, ClaimSettings, TaskStatus
 from features.daily_claim.orchestrator import SessionConflict, suggested_max_clients
 from features.daily_claim.scheduler import timezone_choices
 
-MUTED = "#8A94B0"
-WARN = "#F5B544"
+MUTED = "#8E8B84"
+WARN = "#E0A64E"
 
 STATUS_COLORS = {
     TaskStatus.COMPLETED.value: "#4ADE80",
@@ -158,9 +158,10 @@ class DailyClaimPage(QWidget):
 
         self._banner = QLabel()
         self._banner.setWordWrap(True)
+        # A note, not an alarm: a warm rule on the left and quiet text.
         self._banner.setStyleSheet(
-            f"color: {WARN}; background: rgba(245, 181, 68, 0.08); border: 1px solid rgba(245, 181, 68, 0.35);"
-            " border-radius: 8px; padding: 6px 10px; font-size: 11px;")
+            "color: #CDB98F; background: rgba(224, 166, 78, 0.06); border: 0;"
+            f" border-left: 2px solid {WARN}; border-radius: 0; padding: 7px 12px; font-size: 11px;")
         outer.addWidget(self._banner)
 
         strip = QFrame()
@@ -177,7 +178,7 @@ class DailyClaimPage(QWidget):
             if i:
                 rule = QFrame()
                 rule.setFixedWidth(1)
-                rule.setStyleSheet("background: rgba(138, 148, 179, 0.18); border: 0;")
+                rule.setStyleSheet("background: #202228; border: 0;")
                 strip_lay.addWidget(rule)
             metric = _Metric(title)
             self._metrics[key] = metric
@@ -242,10 +243,10 @@ class DailyClaimPage(QWidget):
             progress = None
 
         method = CLAIM_METHODS.get(settings.claim_method, settings.claim_method)
-        self._mode.setText("  SIMULATION  " if simulation else f"  LIVE · {method.upper()}  ")
+        self._mode.setText("Simulation" if simulation else f"Live · {method}")
         self._mode.setStyleSheet(
-            f"color: {'#C4B5FD' if simulation else '#4ADE80'}; font-weight: 700; font-size: 11px;"
-            f" border: 1px solid; border-radius: 6px; padding: 1px 4px;")
+            f"color: {'#B9A9E8' if simulation else '#73C192'}; font-weight: 600; font-size: 11px;"
+            " border: 0; padding: 1px 2px;")
 
         note = controller.claim_method_note()
         if settings.simulation:

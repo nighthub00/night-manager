@@ -45,7 +45,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
     QColorDialog, QComboBox, QDialog, QFileDialog, QFrame, QGraphicsBlurEffect, QGraphicsPixmapItem, QGraphicsScene,
-    QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QTimeEdit,
+    QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLayout, QLineEdit, QTimeEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu,
     QMessageBox, QPushButton, QRadioButton, QScrollArea,
     QSizePolicy, QDoubleSpinBox, QSlider, QSpinBox, QStackedWidget, QSystemTrayIcon,
@@ -104,6 +104,7 @@ import features.roblox_update as roblox_update_mod
 import features.updater as updater_mod
 import features.webhook as webhook
 import features.websocket_server as ws_mod
+import features.client_layout as client_layout_mod
 import features.window_grid as window_grid_mod
 import features.window_operations as window_operations_mod
 import features.window_renamer as window_renamer_mod
@@ -240,11 +241,11 @@ class _DragDropFilter(QObject):
         win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         win.setStyleSheet("""
             QFrame {
-                background: #0F1528;
-                border: 1px solid #26335C;
+                background: #16171C;
+                border: 1px solid #2E3038;
                 border-radius: 6px;
             }
-            QLabel { background: transparent; color: #E7ECF8; }
+            QLabel { background: transparent; color: #ECE6D8; }
         """)
 
         h = QHBoxLayout(win)
@@ -258,7 +259,7 @@ class _DragDropFilter(QObject):
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter
         )
         av_lbl.setStyleSheet(
-            "background: #1A2548; border-radius: 11px;"
+            "background: #1E2027; border-radius: 11px;"
         )
         h.addWidget(av_lbl)
         self._float_av = av_lbl
@@ -431,26 +432,39 @@ class _Bridge(QObject):
     roblox_update_status = Signal(object) # dict from the Roblox version check / install
 
 
-BG = "#070A13"
-PANEL = "#0B1020"
-CARD = "#0D1326"
-INPUT = "#111931"
-TEXT = "#E7ECF8"
-MUTED = "#8A94B3"
-LINE = "#1B2440"
-SELECT = "#1A2548"
-HOVER = "#141C36"
-NOTE = "#F1DFBE"
-CREAM = "#F4E4C4"
-FG_ACCENT = "#3D7BFF"
-ACCENT_HOVER = "#5A90FF"
-ACCENT_PRESSED = "#2C62D8"
-ACCENT_SOFT = "#16244D"
-ACCENT_TEXT = "#8DB4FF"
-DANGER = "#FF5C72"
-DANGER_SOFT = "#2E1322"
-SUCCESS = "#35D49A"
-WARN = "#F5B64A"
+# "Ink and paper", taken from the logo: near-black ink surfaces, warm paper text, paper for
+# the one main action on a screen, and the cobalt of the cat's eyes for state (checked,
+# selected, focused). Greys are neutral-warm so the paper text never looks dirty on them.
+BG = "#0B0C0F"
+PANEL = "#0E0F13"
+CARD = "#131419"
+INPUT = "#0D0E12"  # fields sit below the surface they are on
+RAISED = "#1B1D23"  # buttons sit above it
+RAISED_HOVER = "#23252C"
+TEXT = "#ECE6D8"
+MUTED = "#8E8B84"
+FAINT = "#5F5E5B"
+LINE = "#202228"
+LINE_STRONG = "#2E3038"
+SELECT = "#1E2027"
+HOVER = "#17191E"
+NOTE = "#E2CFA6"
+CREAM = "#EFE4CB"
+PAPER = "#ECE3CE"
+PAPER_HOVER = "#F6EFDD"
+PAPER_PRESSED = "#D6CCB5"
+INK = "#0B0C0F"  # text and icons on paper
+FG_ACCENT = "#4F7FE0"
+ACCENT_HOVER = "#6A93E8"
+ACCENT_PRESSED = "#3E68C2"
+ACCENT_SOFT = "#18213A"
+ACCENT_TEXT = "#93B2EE"
+DANGER = "#E2665C"
+DANGER_SOFT = "#2A1716"
+SUCCESS = "#73C192"
+SUCCESS_SOFT = "#13241B"
+WARN = "#E0A64E"
+DISPLAY_FONT = "'Segoe UI Variable Display', 'Segoe UI'"
 
 NIGHTHUB_DISCORD = "https://discord.gg/nighthubqx"
 UPSTREAM_REPOSITORY = "https://github.com/evanovar/RobloxAccountManager"
@@ -504,13 +518,61 @@ _svg_cache: dict[tuple, QPixmap] = {}
 def _top_aligned(widget: QWidget) -> QWidget:
     """Holds `widget` at the top of its page at its natural height."""
     holder = QWidget()
-    holder.setStyleSheet("background: transparent;")
+    holder.setStyleSheet(".QWidget { background: transparent; }")
     lay = QVBoxLayout(holder)
     lay.setContentsMargins(8, 0, 8, 8)
     lay.setSpacing(0)
     lay.addWidget(widget)
     lay.addStretch(1)
     return holder
+
+
+def _hairline() -> QFrame:
+    line = QFrame()
+    line.setObjectName("hairline")
+    line.setFixedHeight(1)
+    return line
+
+
+def _form_row(title: str, hint: str = "", *controls, stretch_control: bool = False) -> QWidget:
+    """A settings row: what it is (and one line on why) on the left, its control on the right."""
+    row = QWidget()
+    lay = QHBoxLayout(row)
+    lay.setContentsMargins(0, 10, 0, 10)
+    lay.setSpacing(16)
+    words = QVBoxLayout()
+    words.setContentsMargins(0, 0, 0, 0)
+    words.setSpacing(2)
+    title_lbl = QLabel(title)
+    title_lbl.setStyleSheet(f"color: {TEXT}; font-size: 12px; font-weight: 600;")
+    words.addWidget(title_lbl)
+    if hint:
+        hint_lbl = QLabel(hint)
+        hint_lbl.setWordWrap(True)
+        hint_lbl.setObjectName("hint")
+        words.addWidget(hint_lbl)
+    words.addStretch(1)
+    lay.addLayout(words, 1)
+    right = QHBoxLayout()
+    right.setContentsMargins(0, 0, 0, 0)
+    right.setSpacing(8)
+    for control in controls:
+        if isinstance(control, QLayout):
+            right.addLayout(control)
+        else:
+            right.addWidget(control)
+    lay.addLayout(right, 1 if stretch_control else 0)
+    lay.setAlignment(right, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
+    return row
+
+
+def _form_section(title: str) -> QLabel:
+    label = QLabel(title.upper())
+    label.setStyleSheet(
+        f"color: {FAINT}; font-size: 10px; font-weight: 600; letter-spacing: 1px;"
+        f" padding-top: 14px; background: transparent;"
+    )
+    return label
 
 
 def _svg_pixmap(name: str, color: str, size: int = 16, stroke: float = 2.0) -> QPixmap:
@@ -586,13 +648,13 @@ def _brand_pixmap(size: int) -> QPixmap:
     return result
 
 
-def _primary_button_style(radius: int = 8) -> str:
+def _primary_button_style(radius: int = 6) -> str:
     return (
-        f"QPushButton {{ background: {FG_ACCENT}; color: #FFFFFF; border: 0;"
-        f" border-radius: {radius}px; font-weight: 700; padding: 4px 14px; text-align: center; }}"
-        f"QPushButton:hover {{ background: {ACCENT_HOVER}; }}"
-        f"QPushButton:pressed {{ background: {ACCENT_PRESSED}; }}"
-        f"QPushButton:disabled {{ background: {SELECT}; color: {MUTED}; }}"
+        f"QPushButton {{ background: {PAPER}; color: {INK}; border: 0;"
+        f" border-radius: {radius}px; font-weight: 600; padding: 4px 14px; text-align: center; }}"
+        f"QPushButton:hover {{ background: {PAPER_HOVER}; }}"
+        f"QPushButton:pressed {{ background: {PAPER_PRESSED}; }}"
+        f"QPushButton:disabled {{ background: {SELECT}; color: {FAINT}; }}"
     )
 
 
@@ -620,7 +682,7 @@ def _dropdown_arrow_icon_path(color: str) -> str:
     return path
 
 
-WINDOW_EDGE = "#26335C"
+WINDOW_EDGE = "#2A2C33"
 
 
 def _round_window_corners(widget: QWidget) -> None:
@@ -775,7 +837,7 @@ class _ChartGameDelegate(QStyledItemDelegate):
             bg.addRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
             painter.fillPath(bg, QColor(ACCENT_SOFT if selected else HOVER))
             if selected:
-                painter.setPen(QColor("#25408A"))
+                painter.setPen(QColor("#34497A"))
                 painter.drawPath(bg)
 
         x = rect.left() + 6
@@ -1243,7 +1305,7 @@ class _BackgroundController(QObject):
                     transformed += (
                         'QMainWindow, QDialog { background: transparent; }'
                         'QCheckBox::indicator:checked, QRadioButton::indicator:checked {'
-                        ' background: #3D7BFF; }'
+                        ' background: #4F7FE0; }'
                         f"QToolTip {{ background: {self.colors['tint']};"
                         f" color: {self.colors['text']};"
                         f" border: 1px solid {self.colors['outline']}; padding: 4px 6px; }}"
@@ -1728,6 +1790,380 @@ class _ClientCard(QFrame):
             int(origin.x() * ratio), int(origin.y() * ratio),
             int(self.PREVIEW_W * ratio), int(self.PREVIEW_H * ratio),
         )
+
+
+class _LayoutMap(QWidget):
+    """The monitors in miniature, with three kinds of box on them:
+
+    - running clients (solid): drag to move the real window, drag the corner to resize it;
+    - planned spots (paper outline): where an account's client will open, even before it
+      runs; drag and resize them the same way to plan a layout ahead of time;
+    - previews (dashed, numbered, not draggable): where an automatic grid would put clients.
+
+    Edges snap to the screen edges and to each other. Click a box to select it."""
+
+    window_moved = Signal(int, str, tuple)  # hwnd, username, frame (x, y, width, height)
+    slot_moved = Signal(str, tuple)  # account key, frame
+    slot_removed = Signal(str)  # account key
+    selection_changed = Signal(str)  # account key, or "" (also "#<hwnd>" for an unnamed client)
+
+    HANDLE = 10  # map px around a box's bottom-right corner that resize instead of move
+    SNAP = 7  # map px within which edges snap together
+    MIN_W, MIN_H = 200, 150  # screen px; Roblox still lays out properly down to ~260x200
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(220)
+        self.setMouseTracking(True)
+        self._monitors: list[tuple[tuple, tuple]] = []  # (full, work), each (l, t, r, b)
+        self._boxes: list[dict] = []  # kind, key, hwnd, name, rect, state
+        self._ghosts: list[tuple] = []
+        self._drag: dict | None = None
+        self._selected = ""
+        self._view = -1  # monitor index to fill the map with; -1: all of them
+        self._scale = 1.0
+        self._dx = self._dy = 0.0
+
+    # ----- state -----
+
+    def set_view(self, index: int) -> None:
+        self._view = int(index)
+        self.update()
+
+    def set_state(self, monitors, windows, slots, names=None, ghosts=()) -> None:
+        """windows: running clients (hwnd, name, rect, state); slots: key -> rect of planned
+        spots; names: key -> how to show it; ghosts: preview rects."""
+        names = names or {}
+        self._monitors = list(monitors)
+        boxes = []
+        running_keys = set()
+        for window in windows:
+            key = str(window.get("key") or "")
+            if key:
+                running_keys.add(key)
+            boxes.append({
+                "kind": "window", "key": key or f"#{window['hwnd']}", "hwnd": int(window["hwnd"]),
+                "name": window.get("name") or "?", "rect": tuple(window["rect"]),
+                "state": window.get("state", "normal"),
+            })
+        for key, rect in (slots or {}).items():
+            boxes.insert(0, {
+                "kind": "slot", "key": key, "hwnd": 0, "name": names.get(key, key),
+                "rect": tuple(rect), "state": "planned",
+                "running": key in running_keys,
+            })
+        if self._drag is not None:
+            dragged = self._drag["id"]
+            live = [b for b in self._boxes if self._id(b) == dragged]
+            boxes = [b for b in boxes if self._id(b) != dragged] + live
+        self._boxes = boxes
+        self._ghosts = list(ghosts or ())
+        self.update()
+
+    def selected(self) -> str:
+        return self._selected
+
+    def select(self, key: str) -> None:
+        if key != self._selected:
+            self._selected = key
+            self.update()
+            self.selection_changed.emit(key)
+
+    def rect_of(self, key: str):
+        """The rect shown for `key`: its planned spot if it has one, else its window."""
+        best = None
+        for box in self._boxes:
+            if box["key"] == key:
+                if box["kind"] == "slot":
+                    return box["rect"]
+                best = best or box["rect"]
+        return best
+
+    @staticmethod
+    def _id(box) -> tuple:
+        return (box["kind"], box["key"], box["hwnd"])
+
+    # ----- geometry -----
+
+    def _fit(self) -> None:
+        if not self._monitors:
+            return
+        shown = self._monitors
+        if 0 <= self._view < len(self._monitors):
+            shown = [self._monitors[self._view]]
+        left = min(m[0][0] for m in shown)
+        top = min(m[0][1] for m in shown)
+        right = max(m[0][2] for m in shown)
+        bottom = max(m[0][3] for m in shown)
+        width, height = max(1, right - left), max(1, bottom - top)
+        # Room under each screen for its caption.
+        avail_w, avail_h = max(1, self.width() - 24), max(1, self.height() - 40)
+        self._scale = min(avail_w / width, avail_h / height)
+        self._dx = 12 + (avail_w - width * self._scale) / 2 - left * self._scale
+        self._dy = 12 + (avail_h - height * self._scale) / 2 - top * self._scale
+
+    def _map_rect(self, x, y, w, h) -> QRectF:
+        s = self._scale
+        return QRectF(self._dx + x * s, self._dy + y * s, w * s, h * s)
+
+    def _draggable(self, box) -> bool:
+        if box["kind"] == "slot":
+            # A running account's spot is moved through its window.
+            return not box.get("running")
+        return box.get("state") != "minimized"
+
+    def _hit(self, pos) -> tuple[dict | None, str]:
+        for box in reversed(self._boxes):
+            if not self._draggable(box):
+                continue
+            mapped = self._map_rect(*box["rect"])
+            if not mapped.adjusted(-2, -2, 2, 2).contains(pos):
+                continue
+            corner = mapped.bottomRight()
+            near = abs(pos.x() - corner.x()) <= self.HANDLE and abs(pos.y() - corner.y()) <= self.HANDLE
+            return box, ("size" if near else "move")
+        return None, ""
+
+    def _snap_edges(self, moving: tuple) -> tuple[list[int], list[int]]:
+        xs, ys = [], []
+        for _full, work in self._monitors:
+            xs += [work[0], work[2]]
+            ys += [work[1], work[3]]
+        for box in self._boxes:
+            if self._id(box) == moving or box.get("state") == "minimized":
+                continue
+            x, y, w, h = box["rect"]
+            xs += [x, x + w]
+            ys += [y, y + h]
+        return xs, ys
+
+    @staticmethod
+    def _nearest(value: float, edges: list[int], limit: float) -> float | None:
+        best = None
+        for edge in edges:
+            if abs(edge - value) <= limit and (best is None or abs(edge - value) < abs(best - value)):
+                best = edge
+        return best
+
+    # ----- painting -----
+
+    def paintEvent(self, _event) -> None:
+        self._fit()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not self._monitors:
+            painter.setPen(QColor(MUTED))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No monitors found")
+            return
+        small = painter.font()
+        small.setPointSizeF(7.5)
+        for index, (full, work) in enumerate(self._monitors):
+            if 0 <= self._view < len(self._monitors) and index != self._view:
+                continue
+            box = self._map_rect(full[0], full[1], full[2] - full[0], full[3] - full[1])
+            painter.setPen(QColor(LINE_STRONG))
+            painter.setBrush(QColor(BG))
+            painter.drawRoundedRect(box, 5, 5)
+            # The taskbar strip, so the work area reads at a glance.
+            taskbar = QColor(HOVER)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(taskbar)
+            if work[3] < full[3]:
+                painter.drawRect(self._map_rect(full[0], work[3], full[2] - full[0], full[3] - work[3]))
+            painter.setPen(QColor(FAINT))
+            painter.setFont(small)
+            painter.drawText(
+                QRectF(box.left(), box.bottom() + 4, box.width(), 14),
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                f"Screen {index + 1}  ·  {full[2] - full[0]}×{full[3] - full[1]}"
+                + ("  ·  primary" if index == 0 else ""),
+            )
+
+        for number, rect in enumerate(self._ghosts, 1):
+            pen = painter.pen()
+            pen.setColor(QColor(FAINT))
+            pen.setStyle(Qt.PenStyle.DashLine)
+            pen.setWidthF(1.0)
+            painter.setPen(pen)
+            painter.setBrush(QColor(255, 255, 255, 8))
+            mapped = self._map_rect(*rect)
+            painter.drawRect(mapped)
+            painter.setFont(small)
+            painter.drawText(mapped, Qt.AlignmentFlag.AlignCenter, str(number))
+
+        font = painter.font()
+        font.setPointSizeF(8)
+        font.setBold(True)
+        metrics = QFontMetrics(font)
+        paper = QColor(PAPER)
+        cobalt = QColor(FG_ACCENT)
+        for box in self._boxes:
+            mapped = self._map_rect(*box["rect"])
+            dragging = self._drag is not None and self._drag["id"] == self._id(box)
+            chosen = box["key"] == self._selected and box["key"]
+            pen = painter.pen()
+            if box["kind"] == "slot":
+                # Planned spot: paper outline. A running account's spot is only a faint
+                # dashed reminder behind its window.
+                fill = QColor(paper)
+                fill.setAlpha(46 if dragging else (12 if box.get("running") else 26))
+                line = QColor(paper)
+                line.setAlpha(110 if box.get("running") else 210)
+                pen.setStyle(Qt.PenStyle.DashLine if box.get("running") else Qt.PenStyle.SolidLine)
+                pen.setColor(line)
+                pen.setWidthF(1.6 if chosen or dragging else 1.0)
+            else:
+                minimized = box.get("state") == "minimized"
+                fill = QColor(cobalt)
+                fill.setAlpha(150 if dragging else (35 if minimized else 90))
+                pen.setStyle(Qt.PenStyle.DotLine if minimized else Qt.PenStyle.SolidLine)
+                pen.setColor(QColor(PAPER if chosen else (ACCENT_HOVER if dragging else FG_ACCENT)))
+                pen.setWidthF(1.6 if chosen or dragging else 1.0)
+            painter.setPen(pen)
+            painter.setBrush(fill)
+            painter.drawRoundedRect(mapped, 3, 3)
+            if box["kind"] == "slot" and box.get("running"):
+                continue
+            if mapped.width() > 24 and mapped.height() > 12:
+                painter.setFont(font)
+                painter.setPen(QColor(TEXT))
+                label = box.get("name") or "?"
+                if dragging:
+                    label = f"{box['rect'][2]}×{box['rect'][3]}"
+                elif box["kind"] == "slot":
+                    label = f"{label}"
+                painter.drawText(
+                    mapped.adjusted(4, 1, -4, -1),
+                    Qt.AlignmentFlag.AlignCenter,
+                    metrics.elidedText(label, Qt.TextElideMode.ElideRight, int(mapped.width() - 8)),
+                )
+                if box["kind"] == "slot" and mapped.height() > 34 and not dragging:
+                    painter.setFont(small)
+                    painter.setPen(QColor(MUTED))
+                    painter.drawText(
+                        mapped.adjusted(4, 0, -4, -3),
+                        Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
+                        "not running",
+                    )
+            if self._draggable(box):
+                corner = mapped.bottomRight()
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(TEXT))
+                painter.drawPolygon(QPolygon([
+                    QPoint(int(corner.x() - 1), int(corner.y() - 6)),
+                    QPoint(int(corner.x() - 1), int(corner.y() - 1)),
+                    QPoint(int(corner.x() - 6), int(corner.y() - 1)),
+                ]))
+
+    # ----- mouse -----
+
+    def mousePressEvent(self, event) -> None:
+        box, mode = self._hit(event.position())
+        if event.button() == Qt.MouseButton.RightButton:
+            if box is not None:
+                self.select(box["key"])
+                self._context_menu(box, event.globalPosition().toPoint())
+            return
+        if event.button() != Qt.MouseButton.LeftButton:
+            return super().mousePressEvent(event)
+        if box is None:
+            self.select("")
+            return
+        self.select(box["key"])
+        self._drag = {
+            "id": self._id(box),
+            "kind": box["kind"],
+            "key": box["key"],
+            "hwnd": box["hwnd"],
+            "name": box.get("name", ""),
+            "mode": mode,
+            "start": event.position(),
+            "origin": tuple(box["rect"]),
+        }
+        self._boxes = [b for b in self._boxes if b is not box] + [box]
+        self.update()
+
+    def _context_menu(self, box, global_pos) -> None:
+        has_spot = any(b["kind"] == "slot" and b["key"] == box["key"] for b in self._boxes)
+        if not has_spot:
+            return
+        menu = QMenu(self)
+        remove = menu.addAction("Remove This Spot")
+        chosen = menu.exec(global_pos)
+        menu.deleteLater()
+        if chosen == remove:
+            self.slot_removed.emit(box["key"])
+
+    def mouseMoveEvent(self, event) -> None:
+        pos = event.position()
+        if self._drag is None:
+            box, mode = self._hit(pos)
+            self.setCursor(
+                Qt.CursorShape.SizeFDiagCursor if mode == "size"
+                else Qt.CursorShape.OpenHandCursor if mode == "move"
+                else Qt.CursorShape.ArrowCursor
+            )
+            if box is not None:
+                x, y, w, h = box["rect"]
+                kind = "planned spot" if box["kind"] == "slot" else "running client"
+                self.setToolTip(f"{box.get('name')}  ·  {kind}\n{w}×{h} at {x}, {y}\nRight-click for options")
+            else:
+                self.setToolTip("")
+            return
+        drag = self._drag
+        s = max(self._scale, 1e-6)
+        dx = (pos.x() - drag["start"].x()) / s
+        dy = (pos.y() - drag["start"].y()) / s
+        x, y, w, h = drag["origin"]
+        xs, ys = self._snap_edges(drag["id"])
+        limit = self.SNAP / s
+        if drag["mode"] == "move":
+            x, y = x + dx, y + dy
+            for edge_x in (x, x + w):
+                snapped = self._nearest(edge_x, xs, limit)
+                if snapped is not None:
+                    x += snapped - edge_x
+                    break
+            for edge_y in (y, y + h):
+                snapped = self._nearest(edge_y, ys, limit)
+                if snapped is not None:
+                    y += snapped - edge_y
+                    break
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        else:
+            w, h = max(self.MIN_W, w + dx), max(self.MIN_H, h + dy)
+            snapped = self._nearest(x + w, xs, limit)
+            if snapped is not None and snapped - x >= self.MIN_W:
+                w = snapped - x
+            snapped = self._nearest(y + h, ys, limit)
+            if snapped is not None and snapped - y >= self.MIN_H:
+                h = snapped - y
+        rect = (int(round(x)), int(round(y)), int(round(w)), int(round(h)))
+        for box in self._boxes:
+            if self._id(box) == drag["id"]:
+                box["rect"] = rect
+        self.update()
+
+    def mouseReleaseEvent(self, event) -> None:
+        drag, self._drag = self._drag, None
+        if drag is None or event.button() != Qt.MouseButton.LeftButton:
+            return
+        rect = next((tuple(b["rect"]) for b in self._boxes if self._id(b) == drag["id"]), None)
+        self.update()
+        if not rect or rect == drag["origin"]:
+            return
+        if drag["kind"] == "slot":
+            self.slot_moved.emit(drag["key"], rect)
+        else:
+            self.window_moved.emit(drag["hwnd"], drag["name"], rect)
+        self.selection_changed.emit(self._selected)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self._selected:
+            if any(b["kind"] == "slot" and b["key"] == self._selected for b in self._boxes):
+                self.slot_removed.emit(self._selected)
+                return
+        super().keyPressEvent(event)
 
 
 class _DetachablePageHost(QWidget):
@@ -2241,82 +2677,95 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             QMainWindow {{ background: {BG}; }}
             QWidget {{ color: {TEXT}; font-family: 'Segoe UI Variable Text', 'Segoe UI'; font-size: 12px; }}
 
+            /* Shell */
             QFrame#navPanel {{ background: {PANEL}; border: 0; border-right: 1px solid {LINE}; }}
             QFrame#centerPanel {{ background: transparent; border: 0; }}
             QFrame#titleBar {{ background: transparent; border: 0; }}
-            QFrame#card, QFrame#rightPanel {{
-                background: {CARD}; border: 1px solid {LINE}; border-radius: 8px;
-            }}
-            QFrame#sideCard {{
-                background: {CARD}; border: 1px solid {LINE}; border-radius: 8px;
+            QFrame#navStats {{ background: transparent; border: 0; border-top: 1px solid {LINE}; }}
+
+            /* Surfaces: one level of box, never a box in a box */
+            QFrame#card, QFrame#rightPanel, QFrame#sideCard {{
+                background: {CARD}; border: 1px solid {LINE}; border-radius: 10px;
             }}
             QFrame#clientCard {{
                 background: {CARD}; border: 1px solid {LINE}; border-radius: 10px;
             }}
-            QFrame#clientCard:hover {{ border-color: #26335C; }}
+            QFrame#clientCard:hover {{ border-color: {LINE_STRONG}; }}
             QLabel#clientPreview {{
-                background: {BG}; border-radius: 6px; color: #56608A; font-size: 11px;
+                background: {BG}; border-radius: 6px; color: {FAINT}; font-size: 11px;
             }}
+            QFrame#hairline {{ background: {LINE}; border: 0; max-height: 1px; min-height: 1px; }}
 
-            QLabel#brandName {{ color: {CREAM}; font-size: 16px; font-weight: 800; letter-spacing: 4px; }}
-            QLabel#brandSub {{ color: {ACCENT_TEXT}; font-size: 9px; font-weight: 700; letter-spacing: 5px; }}
-            QLabel#navSection {{
-                color: #56608A; font-size: 10px; font-weight: 700; letter-spacing: 1.5px;
-                padding: 10px 12px 4px 12px;
+            /* Type */
+            QLabel#brandName {{
+                color: {TEXT}; font-family: {DISPLAY_FONT}; font-size: 15px; font-weight: 600;
             }}
-            QLabel#pageTitle {{ font-size: 21px; font-weight: 700; color: {TEXT}; }}
+            QLabel#brandSub {{ color: {FAINT}; font-size: 11px; }}
+            QLabel#navSection {{
+                color: {FAINT}; font-size: 10px; font-weight: 600; letter-spacing: 1px;
+                padding: 14px 10px 4px 10px;
+            }}
+            QLabel#pageTitle {{
+                font-family: {DISPLAY_FONT}; font-size: 20px; font-weight: 600; color: {TEXT};
+            }}
             QLabel#pageSubtitle {{ font-size: 12px; color: {MUTED}; }}
-            QLabel#sectionTitle {{ font-size: 14px; font-weight: 700; color: {TEXT}; }}
+            QLabel#sectionTitle {{
+                font-family: {DISPLAY_FONT}; font-size: 14px; font-weight: 600; color: {TEXT};
+            }}
             QLabel#fieldLabel {{ color: {MUTED}; font-size: 11px; font-weight: 600; }}
             QLabel#gameName {{ color: {CREAM}; font-size: 12px; font-weight: 600; }}
-            QLabel#statValue {{ color: {TEXT}; font-size: 18px; font-weight: 700; }}
-            QLabel#statLabel {{ color: {MUTED}; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; }}
-            QLabel#versionText {{ color: #56608A; font-size: 10px; }}
-            QLabel#countChip {{
-                background: {ACCENT_SOFT}; color: {ACCENT_TEXT}; border-radius: 9px;
-                padding: 1px 8px; font-size: 11px; font-weight: 700;
+            QLabel#statValue {{
+                color: {TEXT}; font-family: {DISPLAY_FONT}; font-size: 18px; font-weight: 600;
             }}
-            QLabel#titleText {{ font-size: 12px; font-weight: 700; color: {TEXT}; }}
+            QLabel#statLabel {{ color: {FAINT}; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; }}
+            QLabel#versionText {{ color: {FAINT}; font-size: 10px; }}
+            QLabel#countChip {{
+                background: transparent; color: {FAINT}; padding: 0 0 0 2px;
+                font-family: {DISPLAY_FONT}; font-size: 14px; font-weight: 600;
+            }}
+            QLabel#titleText {{ font-size: 12px; font-weight: 600; color: {TEXT}; }}
+            QLabel#hint {{ color: {MUTED}; font-size: 11px; }}
 
+            /* Window buttons */
             QPushButton#titleButton, QPushButton#closeButton {{
-                background: transparent; border: 0; border-radius: 8px;
+                background: transparent; border: 0; border-radius: 6px;
                 min-height: 30px; max-height: 30px; min-width: 38px; max-width: 38px; padding: 0;
             }}
             QPushButton#titleButton:hover {{ background: {HOVER}; }}
             QPushButton#closeButton:hover {{ background: {DANGER}; }}
 
+            /* Sidebar */
             QPushButton#navTab {{
-                background: transparent; border: 0; border-radius: 9px;
-                text-align: left; min-height: 36px; padding: 0 12px;
-                color: {MUTED}; font-size: 13px; font-weight: 600;
+                background: transparent; border: 0; border-radius: 7px;
+                text-align: left; min-height: 34px; padding: 0 12px;
+                color: {MUTED}; font-size: 13px; font-weight: 500;
             }}
             QPushButton#navTab:hover {{ background: {HOVER}; color: {TEXT}; }}
-            QPushButton#navTab:checked {{
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 #1D2E63, stop:1 {ACCENT_SOFT});
-                color: {TEXT};
-            }}
+            QPushButton#navTab:checked {{ background: {SELECT}; color: {TEXT}; font-weight: 600; }}
 
+            /* Buttons: raised neutral by default, paper for the one main action */
             QPushButton {{
-                background: {INPUT}; border: 1px solid {LINE}; border-radius: 8px;
+                background: {RAISED}; border: 1px solid {LINE}; border-radius: 6px;
                 min-height: 30px; padding: 2px 12px;
                 font-size: 12px; color: {TEXT}; text-align: center;
             }}
-            QPushButton:hover {{ background: {SELECT}; border-color: #26335C; }}
-            QPushButton:pressed {{ background: {ACCENT_SOFT}; }}
-            QPushButton:disabled {{ color: #56608A; }}
+            QPushButton:hover {{ background: {RAISED_HOVER}; border-color: {LINE_STRONG}; }}
+            QPushButton:pressed {{ background: {SELECT}; }}
+            QPushButton:checked {{ background: {SELECT}; border-color: {LINE_STRONG}; }}
+            QPushButton:disabled {{ color: {FAINT}; background: {HOVER}; }}
             QPushButton#primary {{
-                background: {FG_ACCENT}; color: #FFFFFF; border: 0; font-weight: 700;
+                background: {PAPER}; color: {INK}; border: 0; font-weight: 600;
             }}
-            QPushButton#primary:hover {{ background: {ACCENT_HOVER}; }}
-            QPushButton#primary:pressed {{ background: {ACCENT_PRESSED}; }}
-            QPushButton#primary:disabled {{ background: {SELECT}; color: {MUTED}; }}
+            QPushButton#primary:hover {{ background: {PAPER_HOVER}; }}
+            QPushButton#primary:pressed {{ background: {PAPER_PRESSED}; }}
+            QPushButton#primary:disabled {{ background: {SELECT}; color: {FAINT}; }}
             QPushButton#danger {{
-                background: transparent; color: {DANGER}; border: 1px solid {DANGER_SOFT};
+                background: transparent; color: {DANGER}; border: 1px solid {LINE};
             }}
-            QPushButton#danger:hover {{ background: {DANGER_SOFT}; border-color: #5A2034; }}
+            QPushButton#danger:hover {{ background: {DANGER_SOFT}; border-color: #4A2522; }}
             QPushButton#ghost {{ background: transparent; border: 1px solid {LINE}; }}
-            QPushButton#ghost:hover {{ background: {HOVER}; }}
+            QPushButton#ghost:hover {{ background: {HOVER}; border-color: {LINE_STRONG}; }}
+            QPushButton#ghost:checked {{ background: {SELECT}; border-color: {LINE_STRONG}; }}
             QPushButton#linkButton {{
                 background: transparent; border: 0; color: {ACCENT_TEXT};
                 min-height: 20px; padding: 0; text-align: left;
@@ -2324,106 +2773,125 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             QPushButton#linkButton:hover {{ color: {TEXT}; }}
 
             QToolButton#splitArrow {{
-                background: {ACCENT_PRESSED}; border: 0; border-radius: 8px;
-                min-width: 34px; max-width: 34px; min-height: 36px; padding: 0; color: #FFFFFF;
+                background: {PAPER}; border: 0; border-radius: 6px;
+                min-width: 34px; max-width: 34px; min-height: 36px; padding: 0; color: {INK};
             }}
-            QToolButton#splitArrow:hover {{ background: {FG_ACCENT}; }}
+            QToolButton#splitArrow:hover {{ background: {PAPER_HOVER}; }}
+            QToolButton#splitArrow:pressed {{ background: {PAPER_PRESSED}; }}
             QToolButton#splitArrow::menu-indicator {{ image: none; }}
 
+            /* Fields: inset below the surface */
             QLineEdit, QAbstractSpinBox {{
-                background: {INPUT}; border: 1px solid {LINE}; border-radius: 8px;
+                background: {INPUT}; border: 1px solid {LINE}; border-radius: 6px;
                 padding: 5px 10px; min-height: 22px; color: {TEXT};
                 selection-background-color: {FG_ACCENT};
             }}
+            QLineEdit:hover, QAbstractSpinBox:hover {{ border-color: {LINE_STRONG}; }}
             QLineEdit:focus, QAbstractSpinBox:focus {{ border-color: {FG_ACCENT}; }}
+            QLineEdit:disabled, QAbstractSpinBox:disabled {{ color: {FAINT}; }}
             QLineEdit#searchField {{ padding-left: 6px; }}
             QComboBox {{
-                background: {INPUT}; border: 1px solid {LINE}; border-radius: 8px;
+                background: {INPUT}; border: 1px solid {LINE}; border-radius: 6px;
                 padding: 5px 10px; min-height: 22px; color: {TEXT};
             }}
+            QComboBox:hover {{ border-color: {LINE_STRONG}; }}
             QComboBox:focus {{ border-color: {FG_ACCENT}; }}
             QComboBox::drop-down {{ border: 0; width: 26px; }}
             QComboBox::down-arrow {{ image: url({arrow}); width: 10px; height: 10px; }}
             QComboBox QAbstractItemView {{
-                background: {PANEL}; border: 1px solid {LINE}; border-radius: 8px;
-                selection-background-color: {ACCENT_SOFT}; outline: none; padding: 4px;
+                background: {PANEL}; border: 1px solid {LINE_STRONG}; border-radius: 8px;
+                selection-background-color: {SELECT}; outline: none; padding: 4px;
             }}
 
+            /* Lists */
             QListWidget, QTreeWidget, QTableWidget {{
                 background: {INPUT}; border: 1px solid {LINE}; border-radius: 8px;
                 outline: none; padding: 4px; font-size: 12px;
             }}
-            QListWidget::item {{ min-height: 26px; padding-left: 6px; border-radius: 7px; }}
+            QFrame#card QListWidget, QFrame#rightPanel QListWidget, QFrame#sideCard QListWidget {{
+                background: transparent; border: 0; padding: 0;
+            }}
+            QListWidget::item {{ min-height: 26px; padding-left: 6px; border-radius: 6px; }}
             QListWidget::item:hover {{ background: {HOVER}; }}
-            QListWidget::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
+            QListWidget::item:selected {{ background: {SELECT}; color: {TEXT}; }}
             QListWidget#accountList {{ background: transparent; border: 0; padding: 0; }}
-            QListWidget#accountList::item {{ margin: 1px 0; border-radius: 8px; }}
+            QListWidget#accountList::item {{ margin: 1px 0; border-radius: 7px; }}
             QListWidget#accountList::item:selected {{
-                background: {ACCENT_SOFT}; border: 1px solid #25408A;
+                background: {ACCENT_SOFT}; border: 1px solid #34497A;
+            }}
+            QListWidget::indicator {{
+                width: 15px; height: 15px; border-radius: 4px;
+                border: 1px solid #3A3D46; background: {INPUT};
+            }}
+            QListWidget::indicator:checked {{
+                background: {FG_ACCENT}; border: 1px solid {FG_ACCENT}; image: url({check});
             }}
             QListWidget#chartList {{ background: transparent; border: 0; padding: 0; }}
             QListWidget#chartAccounts::item {{ min-height: 30px; }}
             QListWidget#chartAccounts::indicator {{
-                width: 16px; height: 16px; border-radius: 5px;
-                border: 1px solid #2A3868; background: {INPUT};
+                width: 15px; height: 15px; border-radius: 4px;
+                border: 1px solid #3A3D46; background: {INPUT};
             }}
             QListWidget#chartAccounts::indicator:checked {{
                 background: {FG_ACCENT}; border: 1px solid {FG_ACCENT}; image: url({check});
             }}
             QFrame#chartStat {{ background: {INPUT}; border: 1px solid {LINE}; border-radius: 8px; }}
-            QLabel#chartStatValue {{ color: {TEXT}; font-size: 15px; font-weight: 700; background: transparent; }}
+            QLabel#chartStatValue {{
+                color: {TEXT}; font-family: {DISPLAY_FONT}; font-size: 15px; font-weight: 600;
+                background: transparent;
+            }}
             QLabel#chartStatLabel {{
-                color: {MUTED}; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; background: transparent;
+                color: {FAINT}; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; background: transparent;
             }}
-            QLabel#chartIcon {{ background: {SELECT}; border-radius: 14px; }}
+            QLabel#chartIcon {{ background: {SELECT}; border-radius: 10px; }}
             QHeaderView::section {{
-                background: {PANEL}; color: {MUTED}; border: 0;
-                border-bottom: 1px solid {LINE}; padding: 5px 8px; font-weight: 600;
+                background: transparent; color: {FAINT}; border: 0;
+                border-bottom: 1px solid {LINE}; padding: 6px 8px; font-weight: 600; font-size: 11px;
             }}
-            QTreeWidget::item:selected {{ background: {ACCENT_SOFT}; color: {TEXT}; }}
+            QTreeWidget::item {{ min-height: 24px; }}
+            QTreeWidget::item:selected {{ background: {SELECT}; color: {TEXT}; }}
 
             QLabel#accountName {{ color: {TEXT}; font-size: 13px; font-weight: 600; }}
-            QLabel#noteSep {{ color: #3A4570; font-size: 11px; }}
-            QLabel#noteText {{ color: {NOTE}; font-size: 11px; font-weight: 600; }}
-            QLabel#performanceSep {{ color: #3A4570; font-size: 11px; }}
-            QLabel#ramUsage {{ color: {ACCENT_TEXT}; font-size: 11px; }}
-            QLabel#cpuUsage {{ color: {SUCCESS}; font-size: 11px; }}
+            QLabel#noteSep {{ color: #3A3C44; font-size: 11px; }}
+            QLabel#noteText {{ color: {NOTE}; font-size: 11px; font-weight: 500; }}
+            QLabel#performanceSep {{ color: #3A3C44; font-size: 11px; }}
+            QLabel#ramUsage {{ color: {MUTED}; font-size: 11px; }}
+            QLabel#cpuUsage {{ color: {MUTED}; font-size: 11px; }}
 
             QScrollArea {{ background: transparent; border: 0; }}
-            QScrollBar:vertical {{ background: transparent; width: 10px; margin: 4px 2px; }}
-            QScrollBar::handle:vertical {{ background: #22305A; border-radius: 3px; min-height: 32px; }}
-            QScrollBar::handle:vertical:hover {{ background: #33468A; }}
-            QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px 4px; }}
-            QScrollBar::handle:horizontal {{ background: #22305A; border-radius: 3px; min-width: 32px; }}
-            QScrollBar::handle:horizontal:hover {{ background: #33468A; }}
+            QScrollBar:vertical {{ background: transparent; width: 8px; margin: 4px 1px; }}
+            QScrollBar::handle:vertical {{ background: #2A2D35; border-radius: 3px; min-height: 32px; }}
+            QScrollBar::handle:vertical:hover {{ background: #3A3D46; }}
+            QScrollBar:horizontal {{ background: transparent; height: 8px; margin: 1px 4px; }}
+            QScrollBar::handle:horizontal {{ background: #2A2D35; border-radius: 3px; min-width: 32px; }}
+            QScrollBar::handle:horizontal:hover {{ background: #3A3D46; }}
             QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
             QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
             QMenu {{
-                background: {PANEL}; border: 1px solid {LINE}; border-radius: 8px;
-                color: {TEXT}; font-size: 12px; padding: 6px;
+                background: {PANEL}; border: 1px solid {LINE_STRONG}; border-radius: 8px;
+                color: {TEXT}; font-size: 12px; padding: 5px;
             }}
-            QMenu::item {{ padding: 7px 24px 7px 12px; border-radius: 6px; }}
-            QMenu::item:selected {{ background: {ACCENT_SOFT}; }}
-            QMenu::item:disabled {{ color: #56608A; }}
-            QMenu::separator {{ height: 1px; background: {LINE}; margin: 5px 6px; }}
+            QMenu::item {{ padding: 6px 24px 6px 10px; border-radius: 5px; }}
+            QMenu::item:selected {{ background: {SELECT}; }}
+            QMenu::item:disabled {{ color: {FAINT}; }}
+            QMenu::separator {{ height: 1px; background: {LINE}; margin: 4px 6px; }}
 
             QToolTip {{
-                background: {PANEL}; border: 1px solid {LINE}; border-radius: 6px;
+                background: {RAISED}; border: 1px solid {LINE_STRONG}; border-radius: 6px;
                 color: {TEXT}; padding: 5px 8px;
             }}
 
+            /* Account groups: plain text tabs */
             QScrollArea#groupScroll {{ background: transparent; border: 0; max-height: 34px; }}
             QScrollArea#groupScroll > QWidget > QWidget {{ background: transparent; }}
             QPushButton#groupTab {{
-                background: transparent; border: 1px solid {LINE}; border-radius: 13px;
-                min-height: 24px; max-height: 24px; padding: 0 12px;
-                font-size: 11px; font-weight: 600; color: {MUTED};
+                background: transparent; border: 0; border-radius: 6px;
+                min-height: 26px; max-height: 26px; padding: 0 10px;
+                font-size: 12px; font-weight: 500; color: {MUTED};
             }}
             QPushButton#groupTab:hover {{ background: {HOVER}; color: {TEXT}; }}
-            QPushButton#groupTab:checked {{
-                background: {ACCENT_SOFT}; border-color: #25408A; color: {ACCENT_TEXT};
-            }}
+            QPushButton#groupTab:checked {{ background: {SELECT}; color: {TEXT}; font-weight: 600; }}
 
             QDialog {{ background: {BG}; }}
             QTextEdit, QPlainTextEdit {{
@@ -2433,60 +2901,64 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
             QCheckBox {{ color: {TEXT}; font-size: 12px; spacing: 8px; }}
             QCheckBox::indicator {{
-                width: 16px; height: 16px; border-radius: 5px;
-                border: 1px solid #2A3868; background: {INPUT};
+                width: 15px; height: 15px; border-radius: 4px;
+                border: 1px solid #3A3D46; background: {INPUT};
             }}
-            QCheckBox::indicator:hover {{ border-color: {FG_ACCENT}; }}
+            QCheckBox::indicator:hover {{ border-color: {MUTED}; }}
             QCheckBox::indicator:checked {{
                 background: {FG_ACCENT}; border: 1px solid {FG_ACCENT}; image: url({check});
             }}
-            QCheckBox::indicator:disabled {{ background: {SELECT}; border: 1px solid {LINE}; }}
-            QCheckBox:disabled {{ color: #56608A; }}
+            QCheckBox::indicator:disabled {{ background: {HOVER}; border: 1px solid {LINE}; }}
+            QCheckBox:disabled {{ color: {FAINT}; }}
 
             QRadioButton {{ color: {TEXT}; font-size: 12px; spacing: 8px; }}
             QRadioButton::indicator {{
-                width: 16px; height: 16px; border-radius: 9px;
-                border: 1px solid #2A3868; background: {INPUT};
+                width: 15px; height: 15px; border-radius: 8px;
+                border: 1px solid #3A3D46; background: {INPUT};
             }}
             QRadioButton::indicator:checked {{
                 background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
-                    stop:0 #FFFFFF, stop:0.35 #FFFFFF, stop:0.45 {FG_ACCENT}, stop:1 {FG_ACCENT});
+                    stop:0 #FFFFFF, stop:0.32 #FFFFFF, stop:0.42 {FG_ACCENT}, stop:1 {FG_ACCENT});
                 border: 1px solid {FG_ACCENT};
             }}
-            QRadioButton:disabled {{ color: #56608A; }}
+            QRadioButton:disabled {{ color: {FAINT}; }}
 
-            QSlider::groove:horizontal {{ height: 4px; background: {LINE}; border-radius: 2px; }}
-            QSlider::sub-page:horizontal {{ background: {FG_ACCENT}; border-radius: 2px; }}
+            QSlider::groove:horizontal {{ height: 3px; background: {LINE_STRONG}; border-radius: 1px; }}
+            QSlider::sub-page:horizontal {{ background: {FG_ACCENT}; border-radius: 1px; }}
             QSlider::handle:horizontal {{
-                background: #FFFFFF; border: 3px solid {FG_ACCENT};
-                width: 10px; height: 10px; margin: -6px 0; border-radius: 8px;
+                background: {TEXT}; border: 0;
+                width: 13px; height: 13px; margin: -5px 0; border-radius: 6px;
             }}
 
             QTabWidget::pane {{ border: 1px solid {LINE}; border-radius: 8px; top: -1px; }}
             QTabBar::tab {{
-                background: transparent; color: {MUTED}; padding: 6px 14px;
-                border: 0; border-bottom: 2px solid transparent; font-weight: 600;
+                background: transparent; color: {MUTED}; padding: 6px 12px;
+                border: 0; border-bottom: 2px solid transparent; font-weight: 500;
             }}
-            QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {FG_ACCENT}; }}
+            QTabBar::tab:hover {{ color: {TEXT}; }}
+            QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {PAPER}; font-weight: 600; }}
 
-            QFrame#segmented {{
-                background: {INPUT}; border: 1px solid {LINE}; border-radius: 10px;
-            }}
+            /* Segmented choices read as underlined tabs */
+            QFrame#segmented {{ background: transparent; border: 0; }}
             QPushButton#segment {{
-                background: transparent; color: {MUTED}; border: 0; border-radius: 7px;
-                padding: 5px 13px; font-size: 12px; font-weight: 600; min-height: 0;
+                background: transparent; color: {MUTED}; border: 0; border-radius: 0;
+                border-bottom: 2px solid transparent;
+                padding: 5px 10px 4px 10px; font-size: 12px; font-weight: 500; min-height: 0;
             }}
-            QPushButton#segment:hover {{ color: {TEXT}; background: {HOVER}; }}
-            QPushButton#segment:checked {{ color: #FFFFFF; background: {FG_ACCENT}; }}
+            QPushButton#segment:hover {{ color: {TEXT}; background: transparent; }}
+            QPushButton#segment:checked {{
+                color: {TEXT}; background: transparent; border-bottom: 2px solid {PAPER}; font-weight: 600;
+            }}
+            QPushButton#segment:disabled {{ color: {FAINT}; background: transparent; }}
 
             QGroupBox {{
-                border: 1px solid {LINE}; border-radius: 8px;
-                margin-top: 12px; padding-top: 6px;
-                font-size: 11px; font-weight: 700; color: {MUTED};
+                border: 0; border-top: 1px solid {LINE}; border-radius: 0;
+                margin-top: 14px; padding-top: 8px;
+                font-size: 10px; font-weight: 600; color: {FAINT};
             }}
             QGroupBox::title {{
                 subcontrol-origin: margin; subcontrol-position: top left;
-                padding: 0 6px 0 6px; left: 10px;
+                padding: 0 6px 0 0; left: 0;
             }}
             QSizeGrip {{ background: transparent; width: 14px; height: 14px; }}
         """)
@@ -2870,9 +3342,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         words = QVBoxLayout()
         words.setSpacing(0)
         words.setContentsMargins(0, 2, 0, 2)
-        name_lbl = QLabel("NIGHT")
+        name_lbl = QLabel("Night Manager")
         name_lbl.setObjectName("brandName")
-        sub_lbl = QLabel("MANAGER")
+        sub_lbl = QLabel("Roblox accounts")
         sub_lbl.setObjectName("brandSub")
         words.addWidget(name_lbl)
         words.addWidget(sub_lbl)
@@ -2909,7 +3381,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             btn = QPushButton(f"  {label}")
             btn.setObjectName("navTab")
             btn.setProperty("navLabel", label)
-            btn.setIcon(_svg_icon(icon_name, MUTED, ACCENT_TEXT, 18))
+            btn.setIcon(_svg_icon(icon_name, MUTED, TEXT, 18))
             btn.setIconSize(QSize(18, 18))
             btn.setCheckable(True)
             btn.setAutoExclusive(True)
@@ -2941,7 +3413,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._setup_nav_btn = QPushButton("  Setup")
         self._setup_nav_btn.setObjectName("navTab")
         self._setup_nav_btn.setProperty("navLabel", "Setup")
-        self._setup_nav_btn.setIcon(_svg_icon("setup", MUTED, ACCENT_TEXT, 18))
+        self._setup_nav_btn.setIcon(_svg_icon("setup", MUTED, TEXT, 18))
         self._setup_nav_btn.setIconSize(QSize(18, 18))
         self._setup_nav_btn.setCheckable(True)
         self._setup_nav_btn.setAutoExclusive(True)
@@ -2953,9 +3425,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         lay.addStretch(1)
 
         stats = QFrame()
-        stats.setObjectName("sideCard")
+        stats.setObjectName("navStats")
         stats_lay = QHBoxLayout(stats)
-        stats_lay.setContentsMargins(14, 10, 14, 10)
+        stats_lay.setContentsMargins(10, 12, 10, 4)
         stats_lay.setSpacing(0)
         for attr, caption in (("_stat_accounts_lbl", "ACCOUNTS"), ("_stat_clients_lbl", "RUNNING")):
             cell = QVBoxLayout()
@@ -3130,8 +3602,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             f"QPushButton {{ background: {INPUT}; color: {TEXT};"
             f"  border: 1px solid {LINE}; border-radius: 8px;"
             f"  padding: 10px 16px; font-size: 12px; text-align: left; }}"
-            f"QPushButton:hover {{ background: {SELECT}; border-color: #26335C; }}"
-            f"QPushButton:checked {{ background: #0A1A2A; border-color: #3D7BFF; color: {TEXT}; }}"
+            f"QPushButton:hover {{ background: {SELECT}; border-color: #2E3038; }}"
+            f"QPushButton:checked {{ background: #18213A; border-color: #4F7FE0; color: {TEXT}; }}"
         )
 
         btn_group = QButtonGroup(self)
@@ -3172,8 +3644,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             f"QPushButton {{ background: {SELECT}; border: 1px solid {LINE};"
             f"  min-height: 30px; min-width: 120px; font-weight: 700;"
             f"  text-align: center; color: {TEXT}; border-radius: 8px; }}"
-            f"QPushButton:hover   {{ background: #26335C; }}"
-            f"QPushButton:pressed {{ background: #0F1528; }}"
+            f"QPushButton:hover   {{ background: #2E3038; }}"
+            f"QPushButton:pressed {{ background: #16171C; }}"
         )
         cont_row.addWidget(self._setup_continue_btn)
         choice_lay.addLayout(cont_row)
@@ -3205,7 +3677,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         pw_lay.addWidget(self._setup_pw_entry2)
 
         self._setup_pw_err = QLabel("")
-        self._setup_pw_err.setStyleSheet("color: #E0485E; font-size: 11px;")
+        self._setup_pw_err.setStyleSheet("color: #E2665C; font-size: 11px;")
         pw_lay.addWidget(self._setup_pw_err)
 
         pw_lay.addStretch()
@@ -3218,8 +3690,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             f"QPushButton {{ background: {SELECT}; border: 1px solid {LINE};"
             f"  min-height: 30px; min-width: 120px; font-weight: 700;"
             f"  text-align: center; color: {TEXT}; border-radius: 8px; }}"
-            f"QPushButton:hover   {{ background: #26335C; }}"
-            f"QPushButton:pressed {{ background: #0F1528; }}"
+            f"QPushButton:hover   {{ background: #2E3038; }}"
+            f"QPushButton:pressed {{ background: #16171C; }}"
         )
         pw_btn_row.addWidget(pw_back)
         pw_btn_row.addStretch()
@@ -3342,7 +3814,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._group_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         _group_bar_widget = QWidget()
-        _group_bar_widget.setStyleSheet("background: transparent;")
+        _group_bar_widget.setStyleSheet(".QWidget { background: transparent; }")
         self._group_bar_lay = QHBoxLayout(_group_bar_widget)
         self._group_bar_lay.setContentsMargins(0, 0, 0, 0)
         self._group_bar_lay.setSpacing(6)
@@ -3373,7 +3845,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         # Add account button
         self._add_btn = QToolButton()
         self._add_btn.setText("  Add Account")
-        self._add_btn.setIcon(_svg_icon("plus", "#FFFFFF"))
+        self._add_btn.setIcon(_svg_icon("plus", INK))
         self._add_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._add_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self._add_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -3381,16 +3853,16 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._add_btn.setStyleSheet(
             f"QToolButton {{"
-            f"  background: {FG_ACCENT}; border: 0; border-radius: 8px; font-size: 12px;"
-            f"  font-weight: 700; padding: 2px 34px 2px 12px; color: #FFFFFF;"
+            f"  background: {PAPER}; border: 0; border-radius: 6px; font-size: 12px;"
+            f"  font-weight: 600; padding: 2px 34px 2px 12px; color: {INK};"
             f"}}"
-            f"QToolButton:hover {{ background: {ACCENT_HOVER}; }}"
-            f"QToolButton:pressed {{ background: {ACCENT_PRESSED}; }}"
+            f"QToolButton:hover {{ background: {PAPER_HOVER}; }}"
+            f"QToolButton:pressed {{ background: {PAPER_PRESSED}; }}"
             f"QToolButton::menu-button {{ width: 30px; border: 0;"
-            f"  border-left: 1px solid {ACCENT_PRESSED}; border-top-right-radius: 8px;"
-            f"  border-bottom-right-radius: 8px; }}"
-            f"QToolButton::menu-button:hover {{ background: {ACCENT_PRESSED}; }}"
-            f"QToolButton::menu-arrow {{ image: url({_svg_file('chevron', '#FFFFFF')});"
+            f"  border-left: 1px solid {PAPER_PRESSED}; border-top-right-radius: 6px;"
+            f"  border-bottom-right-radius: 6px; }}"
+            f"QToolButton::menu-button:hover {{ background: {PAPER_PRESSED}; }}"
+            f"QToolButton::menu-arrow {{ image: url({_svg_file('chevron', INK)});"
             f"  width: 10px; height: 10px; }}"
         )
 
@@ -3452,17 +3924,18 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         bottom = QHBoxLayout() # Add / Start All / Stop All buttons
         bottom.setSpacing(6)
-        _BTN_SS = f"QPushButton {{ text-align: center; color: {TEXT}; }}"
-        add_btn = QPushButton("Add Account")
-        add_btn.setStyleSheet(_BTN_SS)
+        add_btn = QPushButton("  Add Account")
+        add_btn.setObjectName("primary")
+        add_btn.setIcon(_svg_icon("plus", INK, size=14))
         add_btn.clicked.connect(self._ar_on_add)
         start_all_btn = QPushButton("Start All")
-        start_all_btn.setStyleSheet(_BTN_SS)
+        start_all_btn.setObjectName("ghost")
         start_all_btn.clicked.connect(self._ar_on_start_all)
         stop_all_btn = QPushButton("Stop All")
-        stop_all_btn.setStyleSheet(_BTN_SS)
+        stop_all_btn.setObjectName("ghost")
         stop_all_btn.clicked.connect(self._ar_on_stop_all)
-        bottom.addWidget(add_btn, 1)
+        bottom.addWidget(add_btn)
+        bottom.addStretch(1)
         bottom.addWidget(start_all_btn)
         bottom.addWidget(stop_all_btn)
         lay.addLayout(bottom)
@@ -3473,77 +3946,61 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         panel.setObjectName("card")
 
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(18, 16, 18, 16)
-        lay.setSpacing(8)
+        lay.setContentsMargins(22, 18, 22, 8)
+        lay.setSpacing(0)
 
+        # Header: what it is, whether it runs, the switch and a test run
         hdr = QHBoxLayout()
-        hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.setContentsMargins(0, 0, 0, 14)
+        hdr.setSpacing(12)
+        words = QVBoxLayout()
+        words.setSpacing(3)
         ttl = QLabel("Keep-alive")
         ttl.setObjectName("sectionTitle")
-        hdr.addWidget(ttl)
-        hdr.addStretch(1)
-        self._afk_status_lbl = QLabel("Status: Stopped")
+        words.addWidget(ttl)
+        desc = QLabel("Presses a key in every Roblox client on a timer, so none of them gets kicked for idling.")
+        desc.setWordWrap(True)
+        desc.setObjectName("hint")
+        words.addWidget(desc)
+        hdr.addLayout(words, 1)
+        self._afk_status_lbl = QLabel("Stopped")
         self._afk_status_lbl.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
-        hdr.addWidget(self._afk_status_lbl)
+        hdr.addWidget(self._afk_status_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._afk_debug_btn = QPushButton("Run Now")
+        self._afk_debug_btn.setObjectName("ghost")
+        self._afk_debug_btn.setToolTip("Run one pass over every client right away")
+        self._afk_debug_btn.clicked.connect(self._on_afk_debug_trigger)
+        hdr.addWidget(self._afk_debug_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._afk_enabled_chk = QCheckBox("Enabled")
+        self._afk_enabled_chk.setStyleSheet(f"QCheckBox {{ font-weight: 600; }}")
+        self._afk_enabled_chk.stateChanged.connect(self._on_afk_enabled_changed)
+        hdr.addWidget(self._afk_enabled_chk, 0, Qt.AlignmentFlag.AlignVCenter)
         lay.addLayout(hdr)
 
-        desc = QLabel(
-            "Automatically sends key presses to all Roblox windows at set intervals to prevent AFK kicks."
-        )
-        desc.setWordWrap(True)
-        desc.setStyleSheet(f"color: {MUTED}; font-size: 10px;")
-        lay.addWidget(desc)
+        def _spin(low, high, value, width=72, suffix=""):
+            spin = QSpinBox()
+            spin.setRange(low, high)
+            spin.setValue(value)
+            spin.setFixedWidth(width)
+            spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+            spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            if suffix:
+                spin.setSuffix(suffix)
+            return spin
 
-        # Enable checkbox
-        self._afk_enabled_chk = QCheckBox("Enable Anti-AFK")
-        self._afk_enabled_chk.setStyleSheet(f"QCheckBox {{ color: {TEXT}; font-size: 12px; font-weight: 700; }}")
-        self._afk_enabled_chk.stateChanged.connect(self._on_afk_enabled_changed)
-        lay.addWidget(self._afk_enabled_chk)
-
-        debug_row = QHBoxLayout()
-        debug_row.setContentsMargins(0, 0, 0, 0)
-        self._afk_debug_btn = QPushButton("Trigger Anti-AFK Now")
-        self._afk_debug_btn.setFixedHeight(26)
-        self._afk_debug_btn.setStyleSheet(
-            f"QPushButton {{ background: {INPUT}; border: 1px solid {LINE};"
-            f" color: {TEXT}; padding: 4px 12px; border-radius: 8px; }}"
-            f"QPushButton:hover {{ background: {SELECT}; }}"
-            f"QPushButton:disabled {{ color: {MUTED}; }}"
-        )
-        self._afk_debug_btn.clicked.connect(self._on_afk_debug_trigger)
-        debug_row.addWidget(self._afk_debug_btn)
-        debug_row.addStretch(1)
-        lay.addLayout(debug_row)
-
-        # Settings form
-        form = QVBoxLayout()
-        form.setContentsMargins(0, 8, 0, 0)
-        form.setSpacing(10)
-
-        # Action Key row
-        row_key = QHBoxLayout()
-        row_key.setSpacing(8)
-        lbl_key = QLabel("Action Key:")
-        lbl_key.setStyleSheet(f"color: {MUTED}; font-size: 11px; min-width: 80px;")
-        row_key.addWidget(lbl_key)
-        
+        # Action key
         self._afk_key_btn = QPushButton("W")
-        self._afk_key_btn.setFixedWidth(100)
-        self._afk_key_btn.setFixedHeight(24)
+        self._afk_key_btn.setFixedWidth(96)
         self._afk_key_btn.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._afk_key_btn.setToolTip("Click, then press the key to use")
         self._afk_key_btn.setStyleSheet(
-            f"QPushButton {{ background: {INPUT}; border: 1px solid {LINE};"
-            f" color: {TEXT}; font-size: 11px; font-weight: 700; min-height: 24px; border-radius: 3px; }}"
-            f"QPushButton:hover {{ background: {SELECT}; }}"
+            f"QPushButton {{ background: {INPUT}; font-weight: 600; letter-spacing: 0.5px; }}"
             f"QPushButton:focus {{ border: 1px solid {FG_ACCENT}; }}"
         )
         self._afk_key_btn.clicked.connect(self._on_afk_record_key)
-        row_key.addWidget(self._afk_key_btn)
-        
-        self._afk_key_hint = QLabel("Click to record")
-        self._afk_key_hint.setStyleSheet(f"color: {NOTE}; font-size: 10px;")
+        self._afk_key_hint = QLabel("Press a key")
+        self._afk_key_hint.setStyleSheet(f"color: {NOTE}; font-size: 11px;")
         self._afk_key_hint.hide()
-        row_key.addWidget(self._afk_key_hint)
         self._afk_f13_btn = QPushButton("Use F13")
         self._afk_f13_btn.setObjectName("linkButton")
         self._afk_f13_btn.setToolTip(
@@ -3551,112 +4008,98 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             "without moving your character (W walks it away from eggs, NPCs, etc.)."
         )
         self._afk_f13_btn.clicked.connect(self._on_afk_use_f13)
-        row_key.addWidget(self._afk_f13_btn)
-        row_key.addStretch(1)
-        form.addLayout(row_key)
+        lay.addWidget(_hairline())
+        lay.addWidget(_form_row(
+            "Action key", "F13 keeps a client active without moving your character.",
+            self._afk_key_hint, self._afk_f13_btn, self._afk_key_btn,
+        ))
 
-        self._afk_idle_chk = QCheckBox("Only while I'm away (no input for 5 s)")
+        self._afk_idle_chk = QCheckBox("")
         self._afk_idle_chk.setChecked(True)
         self._afk_idle_chk.setToolTip(
             "Wait for a quiet moment before bringing Roblox windows to the front,\n"
             "and stop the moment you touch the keyboard or mouse.\n"
-            "\"Trigger Anti-AFK Now\" still runs at once."
+            "\"Run Now\" still runs at once."
         )
-        self._afk_idle_chk.setStyleSheet(f"QCheckBox {{ color: {MUTED}; font-size: 11px; }}")
         self._afk_idle_chk.stateChanged.connect(self._on_afk_setting_changed)
-        form.addWidget(self._afk_idle_chk)
+        lay.addWidget(_hairline())
+        lay.addWidget(_form_row(
+            "Only while I'm away", "Waits for 5 s with no keyboard or mouse input, and stops when you touch either.",
+            self._afk_idle_chk,
+        ))
 
-        # Press Count row
-        row_press = QHBoxLayout()
-        row_press.setSpacing(8)
-        lbl_press = QLabel("Press Count:")
-        lbl_press.setStyleSheet(f"color: {MUTED}; font-size: 11px; min-width: 80px;")
-        row_press.addWidget(lbl_press)
-        self._afk_press_spin = QSpinBox()
-        self._afk_press_spin.setRange(1, 10)
-        self._afk_press_spin.setValue(1)
-        self._afk_press_spin.setFixedWidth(60)
-        self._afk_press_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-        self._afk_press_spin.setStyleSheet(
-            f"QSpinBox {{ background: {INPUT}; border: 1px solid {LINE};"
-            f" color: {TEXT}; padding: 4px; border-radius: 3px; }}"
-        )
+        self._afk_press_spin = _spin(1, 10, 1)
+        self._afk_press_spin.setSuffix("×")
         self._afk_press_spin.valueChanged.connect(self._on_afk_setting_changed)
-        row_press.addWidget(self._afk_press_spin)
-        row_press.addStretch(1)
-        form.addLayout(row_press)
-
-        # Interval row
-        row_interval = QHBoxLayout()
-        row_interval.setSpacing(8)
-        lbl_interval = QLabel("Interval (min):")
-        lbl_interval.setStyleSheet(f"color: {MUTED}; font-size: 11px; min-width: 80px;")
-        row_interval.addWidget(lbl_interval)
-        self._afk_interval_spin = QSpinBox()
-        self._afk_interval_spin.setRange(1, 120)
-        self._afk_interval_spin.setValue(10)
-        self._afk_interval_spin.setFixedWidth(60)
-        self._afk_interval_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-        self._afk_interval_spin.setStyleSheet(
-            f"QSpinBox {{ background: {INPUT}; border: 1px solid {LINE};"
-            f" color: {TEXT}; padding: 4px; border-radius: 3px; }}"
-        )
+        self._afk_interval_spin = _spin(1, 120, 10, suffix=" min")
         self._afk_interval_spin.valueChanged.connect(self._on_afk_setting_changed)
-        row_interval.addWidget(self._afk_interval_spin)
-        row_interval.addStretch(1)
-        form.addLayout(row_interval)
+        every = QLabel("every")
+        every.setObjectName("hint")
+        lay.addWidget(_hairline())
+        lay.addWidget(_form_row(
+            "Timing", "Presses per client, and the time between passes.",
+            self._afk_press_spin, every, self._afk_interval_spin,
+        ))
 
-        # Tooltip checkbox
-        self._afk_tooltip_chk = QCheckBox("Show countdown tooltip")
+        # Window handling: keep each client's size (default) or the old maximize pass
+        self._afk_window_combo = QComboBox()
+        self._afk_window_combo.addItem("Keep their size", False)
+        self._afk_window_combo.addItem("Maximize during the pass", True)
+        self._afk_window_combo.setMinimumWidth(200)
+        self._afk_window_combo.setToolTip(
+            "Keep their size: each client is focused where it is and a click lands at\n"
+            "the point below, so tiled clients never leave their tile.\n"
+            "Maximize: the old way, full screen and a click under the cursor."
+        )
+        self._afk_window_combo.setCurrentIndex(
+            1 if actions.get_ui_setting("anti_afk_maximize", False) else 0
+        )
+        self._afk_window_combo.currentIndexChanged.connect(self._on_afk_window_mode_changed)
+        lay.addWidget(_hairline())
+        lay.addWidget(_form_row(
+            "Windows", "Either way every client goes back to its exact size and spot afterwards.",
+            self._afk_window_combo,
+        ))
+
+        self._afk_click_spins = []
+        click_controls = []
+        for index, (key, tip) in enumerate((
+            ("anti_afk_click_x", "Across, from the left edge"),
+            ("anti_afk_click_y", "Down, from the top edge"),
+        )):
+            if index:
+                times = QLabel("×")
+                times.setObjectName("hint")
+                click_controls.append(times)
+            spin = _spin(0, 100, int(actions.get_ui_setting(key, 50) or 0), suffix=" %")
+            spin.setToolTip(tip)
+            spin.valueChanged.connect(lambda value, key=key: actions.save_ui_setting(key, int(value)))
+            click_controls.append(spin)
+            self._afk_click_spins.append(spin)
+        self._afk_click_hint = QLabel("")
+        self._afk_click_hint.setStyleSheet(f"color: {FAINT}; font-size: 11px;")
+        lay.addWidget(_hairline())
+        lay.addWidget(_form_row(
+            "Click point", "Where mouse keys land, as a share of each client's width and height.",
+            self._afk_click_hint, *click_controls,
+        ))
+
+        # Countdown tooltip
+        self._afk_tooltip_chk = QCheckBox("")
         self._afk_tooltip_chk.setChecked(True)
-        self._afk_tooltip_chk.setStyleSheet(f"QCheckBox {{ color: {MUTED}; font-size: 11px; }}")
         self._afk_tooltip_chk.stateChanged.connect(self._on_afk_setting_changed)
-        form.addWidget(self._afk_tooltip_chk)
-
-        tooltip_preview_row = QHBoxLayout()
-        tooltip_preview_row.setContentsMargins(0, 0, 0, 0)
-        self._afk_tooltip_preview_btn = QPushButton("Show Tooltip")
-        self._afk_tooltip_preview_btn.setFixedHeight(26)
-        self._afk_tooltip_preview_btn.setStyleSheet(
-            f"QPushButton {{ background: {INPUT}; border: 1px solid {LINE};"
-            f" color: {TEXT}; padding: 4px 12px; border-radius: 8px; }}"
-            f"QPushButton:hover {{ background: {SELECT}; }}"
-        )
-        self._afk_tooltip_preview_btn.clicked.connect(
-            self._on_afk_tooltip_preview
-        )
-        tooltip_preview_row.addWidget(self._afk_tooltip_preview_btn)
-        tooltip_preview_row.addStretch(1)
-        form.addLayout(tooltip_preview_row)
-
-        tooltip_size_row = QHBoxLayout()
-        tooltip_size_row.setSpacing(8)
-        tooltip_size_label = QLabel("Tooltip Size (%):")
-        tooltip_size_label.setStyleSheet(
-            f"color: {MUTED}; font-size: 11px; min-width: 80px;"
-        )
-        tooltip_size_row.addWidget(tooltip_size_label)
-        self._afk_tooltip_size_spin = QSpinBox()
-        self._afk_tooltip_size_spin.setRange(50, 200)
+        self._afk_tooltip_preview_btn = QPushButton("Preview")
+        self._afk_tooltip_preview_btn.setObjectName("ghost")
+        self._afk_tooltip_preview_btn.clicked.connect(self._on_afk_tooltip_preview)
+        self._afk_tooltip_size_spin = _spin(50, 200, 100, suffix=" %")
         self._afk_tooltip_size_spin.setSingleStep(10)
-        self._afk_tooltip_size_spin.setValue(100)
-        self._afk_tooltip_size_spin.setFixedWidth(60)
-        self._afk_tooltip_size_spin.setButtonSymbols(
-            QSpinBox.ButtonSymbols.NoButtons
-        )
-        self._afk_tooltip_size_spin.setStyleSheet(
-            f"QSpinBox {{ background: {INPUT}; border: 1px solid {LINE};"
-            f" color: {TEXT}; padding: 4px; border-radius: 8px; }}"
-        )
-        self._afk_tooltip_size_spin.valueChanged.connect(
-            self._on_afk_tooltip_size_changed
-        )
-        tooltip_size_row.addWidget(self._afk_tooltip_size_spin)
-        tooltip_size_row.addStretch(1)
-        form.addLayout(tooltip_size_row)
-
-        lay.addLayout(form)
-        lay.addStretch(1)
+        self._afk_tooltip_size_spin.setToolTip("Tooltip size")
+        self._afk_tooltip_size_spin.valueChanged.connect(self._on_afk_tooltip_size_changed)
+        lay.addWidget(_hairline())
+        lay.addWidget(_form_row(
+            "Countdown", "A small timer by the cursor before each pass, so it never surprises you.",
+            self._afk_tooltip_preview_btn, self._afk_tooltip_size_spin, self._afk_tooltip_chk,
+        ))
 
         self._load_afk_settings()
         
@@ -3695,9 +4138,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         )
         self._afk_enabled_chk.setChecked(bool(self._afk_enabled))
         self._update_afk_status()
+        self._update_afk_click_row()
 
     def _on_afk_setting_changed(self):
         self._afk_key = self._afk_key_btn.text().lower()
+        self._update_afk_click_row()
         self._afk_press_count = self._afk_press_spin.value()
         self._afk_interval = self._afk_interval_spin.value()
         self._afk_tooltip_enabled = self._afk_tooltip_chk.isChecked()
@@ -3714,6 +4159,22 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 self._afk_tooltip_enabled,
                 self._afk_only_when_idle,
             )
+
+    def _on_afk_window_mode_changed(self, _index: int = 0) -> None:
+        actions.save_ui_setting("anti_afk_maximize", bool(self._afk_window_combo.currentData()))
+        self._update_afk_click_row()
+
+    def _update_afk_click_row(self) -> None:
+        if not hasattr(self, "_afk_click_spins"):
+            return
+        mouse = actions._is_afk_mouse_action(getattr(self, "_afk_key", ""))
+        maximize = bool(self._afk_window_combo.currentData())
+        usable = mouse and not maximize
+        for spin in self._afk_click_spins:
+            spin.setEnabled(usable)
+        self._afk_click_hint.setText(
+            "" if usable else ("mouse keys only" if not mouse else "clicks under the cursor")
+        )
 
     def _on_afk_use_f13(self):
         self._key_grab_active = False
@@ -3907,7 +4368,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
     def _update_afk_status(self):
         status = "Running" if self._afk_enabled else "Stopped"
         color = self._AR_ACTIVE_COLOR if self._afk_enabled else self._AR_INACTIVE_COLOR
-        self._afk_status_lbl.setText(f"Status: {status}")
+        self._afk_status_lbl.setText(f"●  {status}")
         self._afk_status_lbl.setStyleSheet(f"color: {color}; font-size: 11px;")
         self._afk_debug_btn.setEnabled(self._afk_enabled)
 
@@ -3925,99 +4386,66 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         panel.setObjectName("card")
 
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(18, 16, 18, 16)
-        lay.setSpacing(8)
+        lay.setContentsMargins(22, 18, 22, 8)
+        lay.setSpacing(0)
 
-        # Header
         hdr = QHBoxLayout()
-        hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.setContentsMargins(0, 0, 0, 14)
+        hdr.setSpacing(12)
+        words = QVBoxLayout()
+        words.setSpacing(3)
         ttl = QLabel("Client mode")
         ttl.setObjectName("sectionTitle")
-        hdr.addWidget(ttl)
-        hdr.addStretch(1)
-        self._mr_status_lbl = QLabel("Status: Disabled")
-        self._mr_status_lbl.setStyleSheet("color: #FF5C72; font-size: 11px;")
-        hdr.addWidget(self._mr_status_lbl)
+        words.addWidget(ttl)
+        desc = QLabel("Lets several Roblox clients run at the same time, one per account.")
+        desc.setWordWrap(True)
+        desc.setObjectName("hint")
+        words.addWidget(desc)
+        hdr.addLayout(words, 1)
+        self._mr_status_lbl = QLabel("●  Off")
+        self._mr_status_lbl.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        hdr.addWidget(self._mr_status_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._mr_enabled_chk = QCheckBox("Enabled")
+        self._mr_enabled_chk.setStyleSheet("QCheckBox { font-weight: 600; }")
+        self._mr_enabled_chk.stateChanged.connect(self._on_mr_enabled_changed)
+        hdr.addWidget(self._mr_enabled_chk, 0, Qt.AlignmentFlag.AlignVCenter)
         lay.addLayout(hdr)
 
-        desc = QLabel(
-            "Allows multiple Roblox instances to run simultaneously. "
-            "Choose Default (mutex) or Handle64 (Sysinternals) method."
-        )
-        desc.setWordWrap(True)
-        desc.setStyleSheet(f"color: {MUTED}; font-size: 10px;")
-        lay.addWidget(desc)
-
-        # Enable checkbox
-        self._mr_enabled_chk = QCheckBox("Enable Multi Roblox")
-        self._mr_enabled_chk.setStyleSheet(f"QCheckBox {{ color: {TEXT}; font-size: 12px; font-weight: 700; }}")
-        self._mr_enabled_chk.stateChanged.connect(self._on_mr_enabled_changed)
-        lay.addWidget(self._mr_enabled_chk)
-
-        # Settings form
-        form = QVBoxLayout()
-        form.setContentsMargins(0, 8, 0, 0)
-        form.setSpacing(10)
-
-        # Method row
-        row_method = QHBoxLayout()
-        row_method.setSpacing(8)
-        lbl_method = QLabel("Method:")
-        lbl_method.setStyleSheet(f"color: {MUTED}; font-size: 11px; min-width: 80px;")
-        row_method.addWidget(lbl_method)
-
         self._mr_default_radio = QRadioButton("Default")
-        self._mr_default_radio.setStyleSheet(f"QRadioButton {{ color: {TEXT}; font-size: 11px; }}")
         self._mr_default_radio.setToolTip(
             "Uses a Windows mutex (ROBLOX_singletonEvent) to allow multiple\n"
             "Roblox instances. Works without administrator rights.\n"
             "Also applies the Error 773 (cookie lock) fix automatically."
         )
         self._mr_default_radio.toggled.connect(self._on_mr_method_changed)
-        row_method.addWidget(self._mr_default_radio)
-
         self._mr_handle64_radio = QRadioButton("Handle64")
-        self._mr_handle64_radio.setStyleSheet(f"QRadioButton {{ color: {TEXT}; font-size: 11px; }}")
         self._mr_handle64_radio.setToolTip(
             "Uses handle64.exe (Sysinternals) to close the singleton handle\n"
             "in each Roblox process as it launches. More reliable but\n"
             "REQUIRES administrator privileges and handle64.exe to be present."
         )
         self._mr_handle64_radio.toggled.connect(self._on_mr_method_changed)
-        row_method.addWidget(self._mr_handle64_radio)
-        row_method.addStretch(1)
-        form.addLayout(row_method)
-
-        # Handle64 status row
-        row_h64 = QHBoxLayout()
-        row_h64.setSpacing(8)
-        lbl_h64 = QLabel("Handle64:")
-        lbl_h64.setStyleSheet(f"color: {MUTED}; font-size: 11px; min-width: 80px;")
-        row_h64.addWidget(lbl_h64)
+        lay.addWidget(_hairline())
+        lay.addWidget(_form_row(
+            "Method", "Default holds Roblox's lock and needs no admin rights. "
+                      "Handle64 closes it in each client and needs admin.",
+            self._mr_default_radio, self._mr_handle64_radio,
+        ))
 
         self._mr_h64_status_lbl = QLabel()
-        self._mr_h64_status_lbl.setStyleSheet(f"color: {MUTED}; font-size: 10px;")
-        row_h64.addWidget(self._mr_h64_status_lbl)
-
-        self._mr_dl_btn = QPushButton("Download Handle64")
+        self._mr_h64_status_lbl.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        self._mr_dl_btn = QPushButton("Download")
+        self._mr_dl_btn.setObjectName("ghost")
         self._mr_dl_btn.setToolTip(
             "Downloads handle64.exe from Sysinternals (Microsoft)\n"
             "and saves it to the AccountManagerData folder."
         )
-        self._mr_dl_btn.setFixedHeight(24)
-        self._mr_dl_btn.setStyleSheet(
-            f"QPushButton {{ background: {INPUT}; border: 1px solid {LINE}; "
-            f"padding: 2px 8px; font-size: 11px; color: {TEXT}; border-radius: 3px; }}"
-            f"QPushButton:hover {{ background: {SELECT}; }}"
-            f"QPushButton:disabled {{ color: {MUTED}; }}"
-        )
         self._mr_dl_btn.clicked.connect(self._on_mr_download_handle64)
-        row_h64.addWidget(self._mr_dl_btn)
-        row_h64.addStretch(1)
-        form.addLayout(row_h64)
-
-        lay.addLayout(form)
-        lay.addStretch(1)
+        lay.addWidget(_hairline())
+        lay.addWidget(_form_row(
+            "Handle64", "Microsoft's Sysinternals tool, saved next to your data.",
+            self._mr_h64_status_lbl, self._mr_dl_btn,
+        ))
 
         # Load saved state
         self._load_mr_settings()
@@ -4061,14 +4489,14 @@ class AccountManagerUIQt(QMainWindow): # Main Window
     def _update_mr_h64_status(self):
         path = actions.find_handle64()
         if path:
-            self._mr_h64_status_lbl.setText("[handle64 found]")
-            self._mr_h64_status_lbl.setStyleSheet("color: #35D49A; font-size: 10px;")
+            self._mr_h64_status_lbl.setText("Installed")
+            self._mr_h64_status_lbl.setStyleSheet("color: #73C192; font-size: 11px;")
             self._mr_handle64_radio.setEnabled(True)
             self._mr_dl_btn.setText("Downloaded")
             self._mr_dl_btn.setEnabled(False)
         else:
-            self._mr_h64_status_lbl.setText("[handle64 not found]")
-            self._mr_h64_status_lbl.setStyleSheet("color: #FF5C72; font-size: 10px;")
+            self._mr_h64_status_lbl.setText("Not installed")
+            self._mr_h64_status_lbl.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
             self._mr_handle64_radio.setEnabled(False)
             self._mr_dl_btn.setText("Download Handle64")
             self._mr_dl_btn.setEnabled(True)
@@ -4221,11 +4649,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         method_str = "Handle64" if getattr(self, "_mr_method", "default") == "handle64" else "Default"
         running = actions.is_multi_roblox_running(getattr(self, "_mr_method", "default"))
         if running:
-            self._mr_status_lbl.setText(f"Status: Running ({method_str})")
-            self._mr_status_lbl.setStyleSheet("color: #35D49A; font-size: 11px;")
+            self._mr_status_lbl.setText(f"●  On · {method_str}")
+            self._mr_status_lbl.setStyleSheet("color: #73C192; font-size: 11px;")
         else:
-            self._mr_status_lbl.setText("Status: Disabled")
-            self._mr_status_lbl.setStyleSheet("color: #FF5C72; font-size: 11px;")
+            self._mr_status_lbl.setText("●  Off")
+            self._mr_status_lbl.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
 
     def _on_mr_download_handle64(self):
         self._mr_dl_btn.setText("Downloading...")
@@ -4250,11 +4678,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         cat_panel.setObjectName('settingsNavSurface')
         cat_panel.setFixedWidth(150)
         cat_panel.setStyleSheet(
-            f"QFrame#settingsNavSurface {{ background: {CARD}; border: 1px solid {LINE};"
-            f" border-radius: 8px; }}"
+            "QFrame#settingsNavSurface { background: transparent; border: 0; }"
         )
         cat_lay = QVBoxLayout(cat_panel)
-        cat_lay.setContentsMargins(8, 10, 8, 10)
+        cat_lay.setContentsMargins(0, 2, 0, 10)
         cat_lay.setSpacing(2)
 
         cat_header = QLabel("CATEGORIES")
@@ -4263,7 +4690,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         # Right stacked content
         content_stack = QStackedWidget()
-        content_stack.setStyleSheet("background: transparent;")
+        content_stack.setStyleSheet("QStackedWidget { background: transparent; }")
         content_card = QFrame()
         content_card.setObjectName("card")
         _content_card_lay = QVBoxLayout(content_card)
@@ -4305,9 +4732,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             sa.setStyleSheet("QScrollArea { background: transparent; border: none; }")
             w = QWidget()
-            w.setStyleSheet("background: transparent;")
+            w.setStyleSheet(".QWidget { background: transparent; }")
             lay = QVBoxLayout(w)
-            lay.setContentsMargins(16, 14, 16, 14)
+            lay.setContentsMargins(20, 10, 20, 16)
             lay.setSpacing(6)
             sa.setWidget(w)
             return sa, lay
@@ -4331,8 +4758,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         def _sec(title: str) -> QLabel:
             lbl = QLabel(title)
             lbl.setStyleSheet(
-                f"color: {ACCENT_TEXT}; font-size: 10px; font-weight: 700; "
-                f"letter-spacing: 1.2px; margin-top: 12px;"
+                f"color: {FAINT}; font-size: 10px; font-weight: 600; "
+                f"letter-spacing: 1px; margin-top: 14px; padding-bottom: 2px;"
             )
             return lbl
 
@@ -4681,7 +5108,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             spin.setEnabled(bool(S.get("window_grid_enabled", False)))
             spin.setToolTip(f"Max tile {axis.lower()} in pixels. 0 = Fill.")
             spin.valueChanged.connect(
-                lambda v, k=key: actions.save_ui_setting(k, v)
+                lambda v, k=key: self._on_sett_window_grid_size(k, v)
             )
             window_grid_size_row.addWidget(spin)
             self._sett_window_grid_size_spins.append(spin)
@@ -5256,8 +5683,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             "This action cannot be undone."
         )
         _wipe_btn.setStyleSheet(
-            "QPushButton { color: #FF5C72; border-color: #2E1322; }"
-            "QPushButton:hover { background: #2E1322; color: #FF5C72; }"
+            "QPushButton { color: #E2665C; border-color: #2A1716; }"
+            "QPushButton:hover { background: #2A1716; color: #E2665C; }"
         )
         _wipe_btn.clicked.connect(self._on_sett_wipe_data)
         f.addWidget(_wipe_btn)
@@ -6159,8 +6586,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if actions.load_ui_settings().get("window_grid_enabled", False):
             self._apply_window_grid_hotkey()
 
-    _HM_HIDDEN_COLOR = "#35D49A"
-    _HM_SHOWN_COLOR = "#FF5C72"
+    _HM_HIDDEN_COLOR = "#73C192"
+    _HM_SHOWN_COLOR = "#E2665C"
 
     def _on_sett_headless_manager(self, enabled: bool):
         if enabled:
@@ -6402,7 +6829,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 background: {INPUT}; color: {TEXT}; border: 1px solid {LINE};
                 border-radius: 8px; padding: 6px 14px; font-size: 12px;
             }}
-            QPushButton:hover {{ background: {SELECT}; border-color: #26335C; }}
+            QPushButton:hover {{ background: {SELECT}; border-color: #2E3038; }}
         """)
         lay = QVBoxLayout(dlg)
         lay.setContentsMargins(22, 18, 22, 18)
@@ -6505,8 +6932,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 border: 1px solid {LINE}; border-radius: 8px;
                 padding: 6px 14px; font-size: 12px;
             }}
-            QPushButton:hover    {{ background: {SELECT}; border-color: #26335C; }}
-            QPushButton:disabled {{ color: #56608A; }}
+            QPushButton:hover    {{ background: {SELECT}; border-color: #2E3038; }}
+            QPushButton:disabled {{ color: #5F5E5B; }}
         """)
 
         lay = QVBoxLayout(dlg)
@@ -6566,7 +6993,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                     f"QPushButton {{"
                     f"  background: qlineargradient("
                     f"    x1:0, y1:0, x2:1, y2:0,"
-                    f"    stop:0 #2C62D8, stop:{a} #2C62D8,"
+                    f"    stop:0 #3E68C2, stop:{a} #3E68C2,"
                     f"    stop:{b} {INPUT}, stop:1 {INPUT}"
                     f"  );"
                     f"  color: {TEXT}; border: 1px solid {LINE}; border-radius: 4px;"
@@ -6591,8 +7018,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             if success:
                 dl_btn.setText("Downloaded. Closing...")
                 dl_btn.setStyleSheet(
-                    f"QPushButton {{ background: #10302A; color: {TEXT}; "
-                    f"border: 1px solid #1D5A48; border-radius: 4px; }}"
+                    f"QPushButton {{ background: #13241B; color: {TEXT}; "
+                    f"border: 1px solid #24513A; border-radius: 4px; }}"
                 )
                 status_lbl.setText("The app will close and install the update.")
                 dlg.setEnabled(False)
@@ -6664,7 +7091,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         name_label = self._account_name_labels.get(username)
         if name_label is not None:
             name_label.setStyleSheet(
-                "color: #F5B64A; font-style: italic;" if flagged else ""
+                "color: #E0A64E; font-style: italic;" if flagged else ""
             )
             name_label.setToolTip(
                 "Cookie validation received repeated unauthorized responses.\n"
@@ -6925,8 +7352,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             f"QPushButton {{"
             f"  background: qlineargradient("
             f"    x1:0, y1:0, x2:1, y2:0,"
-            f"    stop:0 #2C62D8,"
-            f"    stop:{stop_a} #2C62D8,"
+            f"    stop:0 #3E68C2,"
+            f"    stop:{stop_a} #3E68C2,"
             f"    stop:{stop_b} {INPUT},"
             f"    stop:1 {INPUT}"
             f"  );"
@@ -7075,8 +7502,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             f"QPushButton {{"
             f"  background: qlineargradient("
             f"    x1:0, y1:0, x2:1, y2:0,"
-            f"    stop:0 #2C62D8,"
-            f"    stop:{stop_a} #2C62D8,"
+            f"    stop:0 #3E68C2,"
+            f"    stop:{stop_a} #3E68C2,"
             f"    stop:{stop_b} {INPUT},"
             f"    stop:1 {INPUT}"
             f"  );"
@@ -7379,8 +7806,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 print(f"[ERROR] Discord test exception: {e}")
         threading.Thread(target=_do, daemon=True).start()
 
-    _AR_ACTIVE_COLOR = "#35D49A"
-    _AR_INACTIVE_COLOR = "#FF5C72"
+    _AR_ACTIVE_COLOR = "#73C192"
+    _AR_INACTIVE_COLOR = "#8E8B84"
 
     def _ar_refresh_list(self):
         if self._ar_list is None:
@@ -7613,6 +8040,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._stop_everything(confirm=False)
             return True, 0
         if window_grid_mod.is_hotkey_message(message):
+            if self._layout_settings().mode != "off":
+                # With a layout on, the grid hotkey applies it (a plain grid would be undone).
+                self._layout_tick(force=True)
+                return True, 0
             settings = actions.load_ui_settings()
             result = window_grid_mod.tile_roblox_windows(
                 int(settings.get("window_grid_max_width", 0) or 0),
@@ -7973,7 +8404,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         # join button
         join_btn = QPushButton("  Join Place")
         join_btn.setObjectName("primary")
-        join_btn.setIcon(_svg_icon("play", "#FFFFFF", size=14))
+        join_btn.setIcon(_svg_icon("play", INK, size=14))
         join_btn.setMinimumHeight(36)
         join_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         join_btn.clicked.connect(self._on_join_place)
@@ -7998,7 +8429,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         self._join_arrow = QToolButton()
         self._join_arrow.setObjectName("splitArrow")
-        self._join_arrow.setIcon(_svg_icon("chevron", "#FFFFFF", size=14))
+        self._join_arrow.setIcon(_svg_icon("chevron", INK, size=14))
         self._join_arrow.setToolTip("More ways to join")
         self._join_arrow.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self._join_arrow.setMenu(self._join_menu)
@@ -8240,7 +8671,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             row_lay = QHBoxLayout(row)
             row_lay.setContentsMargins(8, 0, 10, 0)
             row_lay.setSpacing(10)
-            row.setStyleSheet("background: transparent;")
+            row.setStyleSheet(".QWidget { background: transparent; }")
 
             av_container = QWidget()
             av_container.setFixedSize(AV, AV)
@@ -8566,17 +8997,16 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         text, _color = actions.get_encryption_status(self.manager)
         label = text.strip("[]").capitalize()
         palette = {
-            "hardware encrypted": (SUCCESS, "#10302A"),
+            "hardware encrypted": (SUCCESS, "#13241B"),
             "password encrypted": (ACCENT_TEXT, ACCENT_SOFT),
             "not encrypted": (DANGER, DANGER_SOFT),
         }
-        fg, bg = palette.get(label.lower(), (MUTED, INPUT))
-        self._enc_label.setText(label)
+        fg, _bg = palette.get(label.lower(), (MUTED, INPUT))
+        # A quiet status line, not a badge: the dot carries the colour.
+        self._enc_label.setTextFormat(Qt.TextFormat.RichText)
+        self._enc_label.setText(f"<span style='color:{fg}'>●</span>&nbsp;&nbsp;{label}")
         self._enc_label.setVisible(bool(label))
-        self._enc_label.setStyleSheet(
-            f"color: {fg}; background: {bg}; border-radius: 10px;"
-            f" padding: 3px 10px; font-size: 11px; font-weight: 700;"
-        )
+        self._enc_label.setStyleSheet(f"color: {MUTED}; background: transparent; font-size: 11px;")
 
     def _on_place_id_changed(self, text: str):
         self._game_name_label.setText("")
@@ -9000,6 +9430,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._latest_clients: list[dict] = []
         self._client_cards: dict[tuple, _ClientCard] = {}
         self._micro_placements: dict[int, object] = {}
+        self._layout_engine = client_layout_mod.LayoutEngine(busy=actions.afk_pass_active)
         self._panic_hotkey_hwnd = 0
 
         # The webhook URL moves out of the plain settings file into the encrypted account data.
@@ -9081,6 +9512,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 actions.fetch_game_name_async(place, _named)
         if actions.get_ui_setting("discord_rpc_enabled", False):
             self._update_discord_presence(clients)
+        self._layout_tick()
         if not hasattr(self, "_clients_grid"):
             return
         live = {(c["pid"], c["create_time"]): c for c in clients}
@@ -9108,6 +9540,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             f"{count} client{'s' if count != 1 else ''} running" if count else "No clients running"
         )
         self._clients_empty_lbl.setVisible(not count)
+        if hasattr(self, "_clients_tab_btns"):
+            self._clients_tab_btns["running"].setText(f"Running  {count}" if count else "Running")
         if changed:
             self._relayout_client_cards()
         else:
@@ -9146,16 +9580,83 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         )
 
     def _build_clients_panel(self) -> QWidget:
+        """Clients: two sub-pages. Running shows every client live; Layout plans where they go."""
         page = QWidget()
         outer = QVBoxLayout(page)
-        outer.setContentsMargins(10, 4, 10, 10)
+        outer.setContentsMargins(10, 0, 10, 10)
+        outer.setSpacing(10)
+
+        tabs_row = QHBoxLayout()
+        tabs_row.setSpacing(8)
+        tabs = QFrame()
+        tabs.setObjectName("segmented")
+        tabs_lay = QHBoxLayout(tabs)
+        tabs_lay.setContentsMargins(0, 0, 0, 0)
+        tabs_lay.setSpacing(4)
+        self._clients_tab_group = QButtonGroup(tabs)
+        self._clients_tab_group.setExclusive(True)
+        self._clients_tab_btns: dict[str, QPushButton] = {}
+        for key, label in (("running", "Running"), ("layout", "Layout")):
+            seg = QPushButton(label)
+            seg.setObjectName("segment")
+            seg.setCheckable(True)
+            seg.setCursor(Qt.CursorShape.PointingHandCursor)
+            seg.clicked.connect(lambda _=False, k=key: self._show_clients_tab(k))
+            self._clients_tab_group.addButton(seg)
+            tabs_lay.addWidget(seg)
+            self._clients_tab_btns[key] = seg
+        tabs_row.addWidget(tabs)
+        tabs_row.addStretch(1)
+        outer.addLayout(tabs_row)
+
+        self._clients_stack = QStackedWidget()
+        self._clients_stack.setStyleSheet("QStackedWidget { background: transparent; }")
+        self._clients_stack.addWidget(self._build_clients_running_page())
+        self._clients_stack.addWidget(self._build_client_layout_page())
+        outer.addWidget(self._clients_stack, 1)
+
+        self._show_clients_tab(str(actions.get_ui_setting("clients_tab", "running") or "running"))
+        QTimer.singleShot(0, lambda: self._on_clients_update(self._latest_clients))
+        return page
+
+    def _show_clients_tab(self, key: str) -> None:
+        if key not in ("running", "layout"):
+            key = "running"
+        self._clients_tab_btns[key].setChecked(True)
+        self._clients_stack.setCurrentIndex(0 if key == "running" else 1)
+        actions.save_ui_setting("clients_tab", key)
+        if key == "layout":
+            self._fill_layout_accounts()
+            self._refresh_layout_map()
+        # Pictures are drawn over the window by Windows: hide or show them with the tab.
+        QTimer.singleShot(0, self._refresh_client_thumbnails)
+
+    def _build_clients_running_page(self) -> QWidget:
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)
 
         bar = QHBoxLayout()
         bar.setSpacing(6)
+        words = QVBoxLayout()
+        words.setSpacing(1)
         self._clients_count_lbl = QLabel("No clients running")
         self._clients_count_lbl.setObjectName("sectionTitle")
-        bar.addWidget(self._clients_count_lbl)
+        words.addWidget(self._clients_count_lbl)
+        layout_line = QHBoxLayout()
+        layout_line.setSpacing(6)
+        self._clients_layout_summary = QLabel("")
+        self._clients_layout_summary.setObjectName("hint")
+        layout_line.addWidget(self._clients_layout_summary)
+        edit_layout = QPushButton("Edit layout")
+        edit_layout.setObjectName("linkButton")
+        edit_layout.setCursor(Qt.CursorShape.PointingHandCursor)
+        edit_layout.clicked.connect(lambda: self._show_clients_tab("layout"))
+        layout_line.addWidget(edit_layout)
+        layout_line.addStretch(1)
+        words.addLayout(layout_line)
+        bar.addLayout(words)
         bar.addStretch(1)
         self._clients_preview_chk = QCheckBox("Live previews")
         self._clients_preview_chk.setChecked(bool(actions.get_ui_setting("clients_previews", True)))
@@ -9167,8 +9668,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             lambda on: (actions.save_ui_setting("clients_previews", on), self._refresh_client_thumbnails())
         )
         bar.addWidget(self._clients_preview_chk)
+        bar.addSpacing(6)
         for label, tip, slot in (
-            ("Tile", "Arrange every client in a grid on the screen under the mouse", self._on_clients_tile),
+            ("Tile", "Arrange every client: the layout when one is on,\n"
+                     "otherwise a grid on the screen under the mouse", self._on_clients_tile),
             ("Minimize All", "Minimize every client", lambda: self._show_all_clients(win32con.SW_MINIMIZE)),
             ("Restore All", "Bring every minimized client back", lambda: self._show_all_clients(win32con.SW_RESTORE)),
             ("Crash History", "Clients that crashed, froze or were disconnected", self._show_crash_history),
@@ -9190,7 +9693,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._clients_scroll.setWidgetResizable(True)
         self._clients_scroll.setFrameShape(QFrame.Shape.NoFrame)
         host = QWidget()
-        host.setStyleSheet("background: transparent;")
+        host.setStyleSheet(".QWidget { background: transparent; }")
         host_lay = QVBoxLayout(host)
         host_lay.setContentsMargins(0, 0, 0, 0)
         self._clients_empty_lbl = QLabel(
@@ -9198,7 +9701,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             "uptime and what they use.\nRight-click a client (or its ⋯) to focus it, "
             "shrink it, limit it or close it; double-click to bring it to the front."
         )
-        self._clients_empty_lbl.setStyleSheet(f"color: {MUTED}; font-size: 12px; padding: 20px;")
+        self._clients_empty_lbl.setStyleSheet(f"color: {MUTED}; font-size: 12px; padding: 24px 2px;")
         self._clients_empty_lbl.setWordWrap(True)
         host_lay.addWidget(self._clients_empty_lbl)
         grid_host = QWidget()
@@ -9215,8 +9718,737 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             lambda _value: self._refresh_client_thumbnails()
         )
         outer.addWidget(self._clients_scroll, 1)
-        QTimer.singleShot(0, lambda: self._on_clients_update(self._latest_clients))
         return page
+
+    # ----- Client layout (auto grid / manual spots, planned ahead of time) -----
+
+    _LAYOUT_MODES = (("off", "Off"), ("auto", "Auto"), ("manual", "Manual"))
+    _LAYOUT_DEFAULT_SPOT = (800, 600)  # a new planned spot when the grid has no tile size
+
+    def _build_client_layout_page(self) -> QWidget:
+        S = actions.load_ui_settings()
+        page = QWidget()
+        root = QHBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(12)
+
+        # Left: the map, with the mode above it
+        canvas = QFrame()
+        canvas.setObjectName("card")
+        canvas_lay = QVBoxLayout(canvas)
+        canvas_lay.setContentsMargins(16, 12, 16, 12)
+        canvas_lay.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        strip = QFrame()
+        strip.setObjectName("segmented")
+        strip_lay = QHBoxLayout(strip)
+        strip_lay.setContentsMargins(0, 0, 0, 0)
+        strip_lay.setSpacing(2)
+        self._layout_mode_group = QButtonGroup(strip)
+        self._layout_mode_group.setExclusive(True)
+        self._layout_mode_btns: dict[str, QPushButton] = {}
+        tips = {
+            "off": "Leave client windows where they are",
+            "auto": "Tile every client in a grid on one monitor, and re-tile when one starts or ends",
+            "manual": "Each account's client opens at the spot planned for it",
+        }
+        for mode, label in self._LAYOUT_MODES:
+            seg = QPushButton(label)
+            seg.setObjectName("segment")
+            seg.setCheckable(True)
+            seg.setToolTip(tips[mode])
+            seg.setCursor(Qt.CursorShape.PointingHandCursor)
+            seg.clicked.connect(lambda _=False, m=mode: self._set_layout_mode(m))
+            self._layout_mode_group.addButton(seg)
+            strip_lay.addWidget(seg)
+            self._layout_mode_btns[mode] = seg
+        top.addWidget(strip)
+        top.addStretch(1)
+        self._layout_lock_chk = QCheckBox("Keep in place")
+        self._layout_lock_chk.setChecked(bool(S.get("client_layout_lock", True)))
+        self._layout_lock_chk.setToolTip(
+            "Put a client back into its spot whenever it moves or changes size\n"
+            "(Roblox resizing itself, Anti-AFK, a stray drag). Maximized clients are left alone.\n"
+            "Off: clients are only placed when one starts or ends, or when you press Apply."
+        )
+        self._layout_lock_chk.toggled.connect(
+            lambda on: self._on_layout_option("client_layout_lock", bool(on))
+        )
+        top.addWidget(self._layout_lock_chk)
+        apply_btn = QPushButton("Apply Now")
+        apply_btn.setObjectName("primary")
+        apply_btn.setToolTip("Put every running client into its spot now (maximized ones too)")
+        apply_btn.clicked.connect(lambda: self._layout_tick(force=True))
+        self._layout_apply_btn = apply_btn
+        top.addWidget(apply_btn)
+        canvas_lay.addLayout(top)
+
+        self._layout_view_combo = QComboBox()
+        self._layout_view_combo.setToolTip("Which screen the map shows")
+        try:
+            found = window_grid_mod.monitors()
+        except Exception:
+            found = []
+        for index, (full, _work) in enumerate(found):
+            self._layout_view_combo.addItem(
+                f"Screen {index + 1}{' (primary)' if index == 0 else ''}", index
+            )
+        if len(found) > 1:
+            self._layout_view_combo.addItem("All screens", -1)
+        view = int(S.get("client_layout_view", S.get("client_layout_monitor", 0)) or 0)
+        found_index = self._layout_view_combo.findData(view)
+        self._layout_view_combo.setCurrentIndex(max(0, found_index))
+        self._layout_view_combo.currentIndexChanged.connect(self._on_layout_view_changed)
+        self._layout_view_combo.setVisible(len(found) > 1)
+        # Next to the mode, before "Keep in place".
+        top.insertWidget(top.indexOf(self._layout_lock_chk), self._layout_view_combo)
+
+        self._layout_map = _LayoutMap()
+        self._layout_map.set_view(self._layout_view_combo.currentData() if found else -1)
+        self._layout_map.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._layout_map.window_moved.connect(self._on_layout_map_moved)
+        self._layout_map.slot_moved.connect(self._on_layout_slot_moved)
+        self._layout_map.slot_removed.connect(self._on_layout_slot_removed)
+        self._layout_map.selection_changed.connect(self._on_layout_selection)
+        canvas_lay.addWidget(self._layout_map, 1)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        self._layout_status_lbl = QLabel("")
+        self._layout_status_lbl.setStyleSheet(f"color: {TEXT}; font-size: 11px;")
+        foot.addWidget(self._layout_status_lbl)
+        foot.addStretch(1)
+        legend = QLabel(
+            f"<span style='color:{FG_ACCENT}'>■</span>&nbsp; running&nbsp;&nbsp;&nbsp;&nbsp;"
+            f"<span style='color:{PAPER}'>□</span>&nbsp; planned&nbsp;&nbsp;&nbsp;&nbsp;"
+            f"<span style='color:{FAINT}'>┅</span>&nbsp; grid preview"
+        )
+        legend.setTextFormat(Qt.TextFormat.RichText)
+        legend.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        legend.setToolTip(
+            "Drag a box to move it, drag its bottom-right corner to resize it.\n"
+            "Right-click a planned spot (or press Delete) to remove it."
+        )
+        foot.addWidget(legend)
+        canvas_lay.addLayout(foot)
+        root.addWidget(canvas, 1)
+
+        # Right: settings for the mode
+        side = QFrame()
+        side.setObjectName("card")
+        side.setFixedWidth(300)
+        side_lay = QVBoxLayout(side)
+        side_lay.setContentsMargins(16, 14, 16, 14)
+        side_lay.setSpacing(6)
+
+        def _label(text):
+            label = QLabel(text)
+            label.setObjectName("fieldLabel")
+            return label
+
+        def _spin(low, high, value, special="", step=1, width=0):
+            spin = QSpinBox()
+            spin.setRange(low, high)
+            spin.setSingleStep(step)
+            if special:
+                spin.setSpecialValueText(special)
+            if width:
+                spin.setFixedWidth(width)
+            spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+            spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            spin.setValue(value)
+            return spin
+
+        self._layout_off_hint = QLabel(
+            "Clients stay wherever they open.\n\n"
+            "Auto tiles them in a grid on one monitor.\n"
+            "Manual sends each account's client to a spot you plan here, "
+            "before or after it starts."
+        )
+        self._layout_off_hint.setWordWrap(True)
+        self._layout_off_hint.setObjectName("hint")
+        side_lay.addWidget(self._layout_off_hint)
+
+        # Grid: drives Auto, and "Arrange as Grid" / new spots in Manual
+        self._layout_grid_box = QWidget()
+        grid = QGridLayout(self._layout_grid_box)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+        self._layout_grid_title = QLabel("GRID")
+        self._layout_grid_title.setStyleSheet(
+            f"color: {FAINT}; font-size: 10px; font-weight: 600; letter-spacing: 1px;"
+        )
+        grid.addWidget(self._layout_grid_title, 0, 0, 1, 4)
+        grid.addWidget(_label("Monitor"), 1, 0)
+        self._layout_monitor_combo = QComboBox()
+        self._layout_monitor_combo.setToolTip("The monitor the grid fills")
+        self._fill_layout_monitors(int(S.get("client_layout_monitor", 0) or 0))
+        self._layout_monitor_combo.currentIndexChanged.connect(self._on_layout_monitor_changed)
+        grid.addWidget(self._layout_monitor_combo, 1, 1, 1, 3)
+        grid.addWidget(_label("Order"), 2, 0)
+        self._layout_order_combo = QComboBox()
+        self._layout_order_combo.addItem("Launch order", "launch")
+        self._layout_order_combo.addItem("Account name", "name")
+        self._layout_order_combo.setCurrentIndex(1 if S.get("client_layout_order") == "name" else 0)
+        self._layout_order_combo.setToolTip(
+            "Launch order: oldest client top-left.\nAccount name: A-Z, so an account keeps its place."
+        )
+        self._layout_order_combo.currentIndexChanged.connect(
+            lambda _i: self._on_layout_option(
+                "client_layout_order", self._layout_order_combo.currentData(), apply=True
+            )
+        )
+        grid.addWidget(self._layout_order_combo, 2, 1, 1, 3)
+        grid.addWidget(_label("Columns"), 3, 0)
+        self._layout_columns_spin = _spin(0, 12, int(S.get("client_layout_columns", 0) or 0), "Auto")
+        self._layout_columns_spin.setToolTip("Auto: as many as fit at the tile size")
+        self._layout_columns_spin.valueChanged.connect(
+            lambda value: self._on_layout_option("client_layout_columns", int(value), apply=True)
+        )
+        grid.addWidget(self._layout_columns_spin, 3, 1, 1, 3)
+        grid.addWidget(_label("Tile"), 4, 0)
+        self._layout_size_spins = []
+        for index, key in enumerate(("window_grid_max_width", "window_grid_max_height")):
+            spin = _spin(0, 7680, int(S.get(key, 0) or 0), "Fill", step=10)
+            spin.setToolTip("Largest tile size (same as Window Grid's Max Tile Size). Fill: share the screen")
+            spin.valueChanged.connect(
+                lambda value, key=key: self._on_layout_option(key, int(value), apply=True)
+            )
+            grid.addWidget(spin, 4, 1 + index * 2)
+            self._layout_size_spins.append(spin)
+        times = QLabel("×")
+        times.setObjectName("hint")
+        grid.addWidget(times, 4, 2)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+        side_lay.addWidget(self._layout_grid_box)
+
+        # Auto: how many clients the preview shows before any run
+        self._layout_auto_box = QWidget()
+        auto = QHBoxLayout(self._layout_auto_box)
+        auto.setContentsMargins(0, 4, 0, 0)
+        auto.setSpacing(8)
+        auto.addWidget(_label("Preview with"))
+        self._layout_preview_spin = _spin(0, 40, 0, "running", width=84)
+        self._layout_preview_spin.setSuffix(" clients")
+        self._layout_preview_spin.setToolTip(
+            "Shows the grid for this many clients, so you can set it up before launching.\n"
+            "\"running\": as many as are open now."
+        )
+        self._layout_preview_spin.valueChanged.connect(lambda _v: self._refresh_layout_map())
+        auto.addWidget(self._layout_preview_spin)
+        auto.addStretch(1)
+        side_lay.addWidget(self._layout_auto_box)
+
+        # Manual: plan each account's spot, running or not
+        self._layout_manual_box = QWidget()
+        manual = QVBoxLayout(self._layout_manual_box)
+        manual.setContentsMargins(0, 8, 0, 0)
+        manual.setSpacing(6)
+        accounts_head = QHBoxLayout()
+        accounts_title = QLabel("ACCOUNTS")
+        accounts_title.setStyleSheet(
+            f"color: {FAINT}; font-size: 10px; font-weight: 600; letter-spacing: 1px;"
+        )
+        accounts_head.addWidget(accounts_title)
+        accounts_head.addStretch(1)
+        self._layout_planned_lbl = QLabel("")
+        self._layout_planned_lbl.setObjectName("hint")
+        accounts_head.addWidget(self._layout_planned_lbl)
+        manual.addLayout(accounts_head)
+        self._layout_account_filter = QLineEdit()
+        self._layout_account_filter.setPlaceholderText("Find an account")
+        self._layout_account_filter.setClearButtonEnabled(True)
+        self._layout_account_filter.textChanged.connect(self._filter_layout_accounts)
+        manual.addWidget(self._layout_account_filter)
+        self._layout_accounts_list = QListWidget()
+        self._layout_accounts_list.setToolTip(
+            "Tick an account to give its client a spot; it shows on the map even before it runs.\n"
+            "Click a name to select its box."
+        )
+        self._layout_accounts_list.itemChanged.connect(self._on_layout_account_toggled)
+        self._layout_accounts_list.currentItemChanged.connect(self._on_layout_account_current)
+        manual.addWidget(self._layout_accounts_list, 1)
+
+        # The selected spot, to the pixel
+        self._layout_edit_box = QWidget()
+        edit = QGridLayout(self._layout_edit_box)
+        edit.setContentsMargins(0, 4, 0, 0)
+        edit.setHorizontalSpacing(6)
+        edit.setVerticalSpacing(4)
+        self._layout_edit_title = QLabel("Select a spot")
+        self._layout_edit_title.setObjectName("fieldLabel")
+        edit.addWidget(self._layout_edit_title, 0, 0, 1, 4)
+        self._layout_edit_spins = []
+        for index, (caption, low, high) in enumerate(
+            (("X", -16000, 16000), ("Y", -16000, 16000), ("W", 200, 7680), ("H", 150, 4320))
+        ):
+            cap = QLabel(caption)
+            cap.setObjectName("hint")
+            cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            edit.addWidget(cap, 1, index)
+            spin = _spin(low, high, 0)
+            spin.setEnabled(False)
+            spin.editingFinished.connect(self._on_layout_edit_spins)
+            edit.addWidget(spin, 2, index)
+            self._layout_edit_spins.append(spin)
+        manual.addWidget(self._layout_edit_box)
+
+        actions_row = QGridLayout()
+        actions_row.setHorizontalSpacing(6)
+        actions_row.setVerticalSpacing(6)
+        for position, (label, tip, slot) in enumerate((
+            ("Arrange as Grid", "Lay the planned spots out with the grid settings above, in list order",
+             self._layout_arrange_grid),
+            ("Same Size", "Give every planned spot the size of the selected one", self._layout_same_size),
+            ("Use Running", "Plan a spot for each running client where it is now", self._layout_save_spots),
+            ("Clear All", "Forget every planned spot", self._layout_forget_spots),
+        )):
+            button = QPushButton(label)
+            button.setObjectName("ghost")
+            button.setToolTip(tip)
+            button.clicked.connect(slot)
+            actions_row.addWidget(button, position // 2, position % 2)
+        manual.addLayout(actions_row)
+        side_lay.addWidget(self._layout_manual_box, 1)
+        self._layout_side_stretch = QWidget()
+        self._layout_side_stretch.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        side_lay.addWidget(self._layout_side_stretch)
+        root.addWidget(side)
+
+        self._sync_layout_controls()
+        return page
+
+    def _on_layout_monitor_changed(self, index: int) -> None:
+        self._on_layout_option("client_layout_monitor", max(0, index), apply=True)
+        found = self._layout_view_combo.findData(max(0, index))
+        if found >= 0 and self._layout_view_combo.currentData() != -1:
+            self._layout_view_combo.setCurrentIndex(found)
+
+    def _on_layout_view_changed(self, _index: int) -> None:
+        view = self._layout_view_combo.currentData()
+        view = -1 if view is None else int(view)
+        actions.save_ui_setting("client_layout_view", view)
+        self._layout_map.set_view(view)
+
+    def _on_sett_window_grid_size(self, key: str, value: int) -> None:
+        actions.save_ui_setting(key, value)
+        spins = getattr(self, "_layout_size_spins", None)
+        if spins:
+            spin = spins[0 if key.endswith("width") else 1]
+            if spin.value() != value:
+                spin.blockSignals(True)
+                spin.setValue(int(value))
+                spin.blockSignals(False)
+            self._layout_engine.resettle()
+            self._update_layout_status()
+            self._refresh_layout_map()
+
+    def _fill_layout_monitors(self, selected: int) -> None:
+        combo = self._layout_monitor_combo
+        combo.blockSignals(True)
+        combo.clear()
+        try:
+            found = window_grid_mod.monitors()
+        except Exception:
+            found = []
+        for index, (full, _work) in enumerate(found):
+            size = f"{full[2] - full[0]}×{full[3] - full[1]}"
+            combo.addItem(f"{index + 1}{'  (primary)' if index == 0 else ''}  ·  {size}")
+        if not found:
+            combo.addItem("Primary")
+        combo.setCurrentIndex(min(max(0, selected), combo.count() - 1))
+        combo.blockSignals(False)
+
+    def _layout_settings(self) -> "client_layout_mod.LayoutSettings":
+        return client_layout_mod.LayoutSettings.from_ui(actions.load_ui_settings())
+
+    def _layout_account_names(self) -> dict[str, str]:
+        """slot key -> the account's name as saved (keeps its capitals)."""
+        names = {}
+        try:
+            for username in self.manager.accounts.keys():
+                names[client_layout_mod.slot_key(username)] = username
+        except Exception:
+            pass
+        for client in self._latest_clients:
+            name = client.get("username")
+            if name:
+                names.setdefault(client_layout_mod.slot_key(name), name)
+        return names
+
+    def _sync_layout_controls(self) -> None:
+        if not hasattr(self, "_layout_mode_btns"):
+            return
+        settings = self._layout_settings()
+        for mode, button in self._layout_mode_btns.items():
+            button.setChecked(mode == settings.mode)
+        self._layout_lock_chk.setEnabled(settings.mode != "off")
+        self._layout_apply_btn.setEnabled(settings.mode != "off")
+        self._layout_off_hint.setVisible(settings.mode == "off")
+        self._layout_grid_box.setVisible(settings.mode != "off")
+        self._layout_auto_box.setVisible(settings.mode == "auto")
+        self._layout_manual_box.setVisible(settings.mode == "manual")
+        self._layout_side_stretch.setVisible(settings.mode != "manual")
+        if settings.mode == "manual":
+            self._fill_layout_accounts()
+        self._update_layout_status()
+
+    def _update_layout_status(self) -> None:
+        if not hasattr(self, "_layout_status_lbl"):
+            return
+        settings = self._layout_settings()
+        running = [c for c in self._latest_clients if int(c.get("hwnd") or 0)]
+        count = len(running)
+        if settings.mode == "auto":
+            if settings.max_width or settings.max_height:
+                size = f"{settings.max_width or 'fill'}×{settings.max_height or 'fill'} tiles"
+            else:
+                size = "filling the screen"
+            text = f"Grid on monitor {settings.monitor + 1}, {size}"
+            summary = f"Layout: Auto · {size} on monitor {settings.monitor + 1}"
+        elif settings.mode == "manual":
+            have = sum(
+                1 for c in running if client_layout_mod.slot_key(c.get("username")) in settings.slots
+            )
+            planned = len(settings.slots)
+            text = (f"{planned} spot{'s' if planned != 1 else ''} planned"
+                    + (f" · {have} of {count} running placed" if count else ""))
+            summary = f"Layout: Manual · {planned} spot{'s' if planned != 1 else ''} planned"
+            if hasattr(self, "_layout_planned_lbl"):
+                self._layout_planned_lbl.setText(f"{planned} planned")
+        else:
+            text = "Clients stay where they open"
+            summary = "Layout: Off"
+        self._layout_status_lbl.setText(text)
+        if hasattr(self, "_clients_layout_summary"):
+            self._clients_layout_summary.setText(summary)
+
+    def _set_layout_mode(self, mode: str) -> None:
+        if mode not in client_layout_mod.MODES:
+            return
+        actions.save_ui_setting("client_layout_mode", mode)
+        if mode == "manual" and not self._layout_settings().slots:
+            # Start from where the clients are now, so nothing jumps.
+            spots = client_layout_mod.capture(self._latest_clients)
+            if spots:
+                actions.save_ui_setting("client_layout_slots", spots)
+        self._layout_engine.resettle()
+        self._sync_layout_controls()
+        if mode != "off":
+            self._layout_tick(force=True)
+        self._refresh_layout_map()
+
+    def _on_layout_option(self, key: str, value, apply: bool = False) -> None:
+        actions.save_ui_setting(key, value)
+        if key.startswith("window_grid_max_") and hasattr(self, "_sett_window_grid_size_spins"):
+            spin = self._sett_window_grid_size_spins[0 if key.endswith("width") else 1]
+            if spin.value() != value:
+                spin.blockSignals(True)
+                spin.setValue(int(value))
+                spin.blockSignals(False)
+        self._layout_engine.resettle()
+        self._update_layout_status()
+        if apply and self._layout_settings().mode == "auto":
+            self._layout_tick(force=True)
+        self._refresh_layout_map()
+
+    def _layout_tick(self, force: bool = False) -> None:
+        engine = getattr(self, "_layout_engine", None)
+        if engine is None:
+            return
+        moved = engine.tick(self._latest_clients, self._layout_settings(), force=force)
+        if moved:
+            QTimer.singleShot(400, self._refresh_layout_map)
+            QTimer.singleShot(400, self._refresh_client_thumbnails)
+        self._refresh_layout_map()
+        self._update_layout_status()
+
+    def _layout_grid_rects(self, count: int, settings=None) -> list:
+        settings = settings or self._layout_settings()
+        if count <= 0:
+            return []
+        rects, _columns, _rows = window_grid_mod.grid_rects(
+            count,
+            client_layout_mod.work_area(settings.monitor),
+            settings.max_width,
+            settings.max_height,
+            settings.gap,
+            settings.columns,
+        )
+        return [tuple(r) for r in rects]
+
+    def _refresh_layout_map(self) -> None:
+        layout_map = getattr(self, "_layout_map", None)
+        if layout_map is None or not layout_map.isVisible():
+            return
+        windows = []
+        for client in self._latest_clients:
+            hwnd = int(client.get("hwnd") or 0)
+            state = client_layout_mod.window_state(hwnd) if hwnd else "gone"
+            if state in ("gone", "hidden"):
+                continue
+            try:
+                if state == "minimized":
+                    left, top, right, bottom = win32gui.GetWindowPlacement(hwnd)[4]
+                    rect = (left, top, right - left, bottom - top)
+                else:
+                    rect = window_grid_mod.frame_rect(hwnd)
+            except Exception:
+                continue
+            windows.append({
+                "hwnd": hwnd,
+                "key": client_layout_mod.slot_key(client.get("username")),
+                "name": client.get("username") or f"PID {client.get('pid')}",
+                "rect": tuple(rect),
+                "state": state,
+            })
+        settings = self._layout_settings()
+        try:
+            monitors = window_grid_mod.monitors()
+        except Exception:
+            monitors = []
+        ghosts = []
+        if settings.mode == "auto":
+            count = self._layout_preview_spin.value() or len(windows)
+            try:
+                ghosts = self._layout_grid_rects(count, settings)
+            except Exception:
+                ghosts = []
+        layout_map.set_state(
+            monitors, windows,
+            settings.slots if settings.mode == "manual" else {},
+            self._layout_account_names(),
+            ghosts,
+        )
+        running_keys = frozenset(w["key"] for w in windows if w["key"])
+        if settings.mode == "manual" and running_keys != getattr(self, "_layout_running_keys", None):
+            self._layout_running_keys = running_keys
+            self._fill_layout_accounts()
+        self._on_layout_selection(layout_map.selected())
+
+    # Manual planning
+
+    def _save_layout_slots(self, slots: dict, apply: bool = True) -> None:
+        actions.save_ui_setting("client_layout_slots", slots)
+        self._layout_engine.resettle()
+        self._update_layout_status()
+        self._fill_layout_accounts()
+        if apply and self._layout_settings().mode == "manual":
+            self._layout_tick(force=True)
+        self._refresh_layout_map()
+
+    def _layout_free_spot(self, slots: dict) -> list[int]:
+        """Where a newly planned account goes: the first grid cell no spot covers yet."""
+        settings = self._layout_settings()
+        taken = [tuple(rect) for rect in slots.values()]
+        width = settings.max_width or self._LAYOUT_DEFAULT_SPOT[0]
+        height = settings.max_height or self._LAYOUT_DEFAULT_SPOT[1]
+        gap = settings.gap
+        left, top, right, bottom = client_layout_mod.work_area(settings.monitor)
+        # Same spacing as the automatic grid: `gap` at the edges, twice that between cells.
+        columns = max(1, (right - left) // (width + 2 * gap))
+        rows = max(1, (bottom - top) // (height + 2 * gap))
+        for row in range(rows):
+            for column in range(columns):
+                rect = (left + gap + column * (width + 2 * gap), top + gap + row * (height + 2 * gap), width, height)
+                overlaps = any(
+                    rect[0] < t[0] + t[2] and t[0] < rect[0] + rect[2]
+                    and rect[1] < t[1] + t[3] and t[1] < rect[1] + rect[3]
+                    for t in taken
+                )
+                if not overlaps:
+                    return list(rect)
+        offset = 28 * (len(taken) % 12)
+        return [left + 40 + offset, top + 40 + offset, width, height]
+
+    def _fill_layout_accounts(self) -> None:
+        lst = getattr(self, "_layout_accounts_list", None)
+        if lst is None:
+            return
+        slots = self._layout_settings().slots
+        running = {
+            client_layout_mod.slot_key(c.get("username"))
+            for c in self._latest_clients if c.get("username")
+        }
+        names = self._layout_account_names()
+        current = lst.currentItem().data(Qt.ItemDataRole.UserRole) if lst.currentItem() else ""
+        lst.blockSignals(True)
+        lst.clear()
+        # Planned first (in the order they were planned), then the rest A-Z.
+        ordered = [key for key in slots if key in names] + sorted(
+            (key for key in names if key not in slots), key=lambda k: names[k].lower()
+        )
+        for key in ordered:
+            label = names[key] + ("   ● running" if key in running else "")
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if key in slots else Qt.CheckState.Unchecked)
+            if key in running:
+                item.setForeground(QColor(ACCENT_TEXT))
+            lst.addItem(item)
+            if key == current:
+                lst.setCurrentItem(item)
+        lst.blockSignals(False)
+        self._filter_layout_accounts(self._layout_account_filter.text())
+
+    def _filter_layout_accounts(self, text: str) -> None:
+        needle = (text or "").strip().lower()
+        lst = self._layout_accounts_list
+        for row in range(lst.count()):
+            item = lst.item(row)
+            item.setHidden(bool(needle) and needle not in item.text().lower())
+
+    def _on_layout_account_toggled(self, item: QListWidgetItem) -> None:
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if not key:
+            return
+        slots = dict(self._layout_settings().slots)
+        if item.checkState() == Qt.CheckState.Checked:
+            if key in slots:
+                return
+            spot = None
+            for client in self._latest_clients:
+                hwnd = int(client.get("hwnd") or 0)
+                if client_layout_mod.slot_key(client.get("username")) == key and hwnd:
+                    if client_layout_mod.window_state(hwnd) == "normal":
+                        spot = list(window_grid_mod.frame_rect(hwnd))
+            slots[key] = spot or self._layout_free_spot(slots)
+        else:
+            slots.pop(key, None)
+        self._save_layout_slots(slots, apply=False)
+        self._layout_map.select(key if key in slots else "")
+
+    def _on_layout_account_current(self, current, _previous) -> None:
+        if current is None:
+            return
+        key = current.data(Qt.ItemDataRole.UserRole)
+        if key and self._layout_map.rect_of(key) is not None:
+            self._layout_map.select(key)
+
+    def _on_layout_selection(self, key: str) -> None:
+        spins = getattr(self, "_layout_edit_spins", None)
+        if not spins:
+            return
+        if any(spin.hasFocus() for spin in spins) and key == getattr(self, "_layout_edit_key", None):
+            return
+        self._layout_edit_key = key
+        slots = self._layout_settings().slots
+        rect = slots.get(key) if key else None
+        for spin, value in zip(spins, rect or (0, 0, 0, 0)):
+            spin.blockSignals(True)
+            spin.setEnabled(rect is not None)
+            if rect is None:
+                spin.lineEdit().clear()
+            elif spin.value() != int(value) or not spin.text():
+                spin.setValue(int(value))
+            spin.blockSignals(False)
+        if rect is None:
+            title = "Select a planned spot to size it exactly"
+        else:
+            title = self._layout_account_names().get(key, key)
+        if self._layout_edit_title.text() != title:
+            self._layout_edit_title.setText(title)
+
+    def _on_layout_edit_spins(self) -> None:
+        key = self._layout_map.selected()
+        slots = dict(self._layout_settings().slots)
+        if not key or key not in slots:
+            return
+        rect = [spin.value() for spin in self._layout_edit_spins]
+        if rect != list(slots[key]):
+            slots[key] = rect
+            self._save_layout_slots(slots)
+
+    def _on_layout_slot_moved(self, key: str, rect: tuple) -> None:
+        slots = dict(self._layout_settings().slots)
+        slots[key] = list(rect)
+        self._save_layout_slots(slots, apply=False)
+
+    def _on_layout_slot_removed(self, key: str) -> None:
+        slots = dict(self._layout_settings().slots)
+        if slots.pop(key, None) is not None:
+            self._layout_map.select("")
+            self._save_layout_slots(slots, apply=False)
+
+    def _layout_arrange_grid(self) -> None:
+        settings = self._layout_settings()
+        keys = list(settings.slots)
+        if not keys:
+            QMessageBox.information(self, "Arrange as Grid", "Tick the accounts to plan first.")
+            return
+        if settings.order == "name":
+            keys.sort()
+        rects = self._layout_grid_rects(len(keys), settings)
+        self._save_layout_slots({key: list(rect) for key, rect in zip(keys, rects)})
+
+    def _layout_same_size(self) -> None:
+        key = self._layout_map.selected()
+        slots = dict(self._layout_settings().slots)
+        if key not in slots:
+            QMessageBox.information(self, "Same Size", "Select a planned spot on the map first.")
+            return
+        width, height = slots[key][2], slots[key][3]
+        self._save_layout_slots({k: [r[0], r[1], width, height] for k, r in slots.items()})
+
+    def _on_layout_map_moved(self, hwnd: int, name: str, rect: tuple) -> None:
+        settings = self._layout_settings()
+        signed_in = any(
+            int(c.get("hwnd") or 0) == hwnd and c.get("username") for c in self._latest_clients
+        )
+        if settings.mode in ("auto", "manual") and signed_in:
+            slots = dict(settings.slots)
+            if settings.mode == "auto":
+                # Moving one client by hand means a hand-made layout: keep the others where
+                # the grid put them and switch to Manual, or Auto would pull it straight back.
+                slots.update(client_layout_mod.capture(self._latest_clients))
+                actions.save_ui_setting("client_layout_mode", "manual")
+                print("[Layout] A client was moved by hand; the layout is now Manual")
+            slots[client_layout_mod.slot_key(name)] = list(rect)
+            actions.save_ui_setting("client_layout_slots", slots)
+            self._sync_layout_controls()
+        elif settings.mode != "off":
+            # No account to keep a spot for yet: don't pull it straight back.
+            self._layout_engine.pause(10)
+
+        def _move():
+            try:
+                window_grid_mod.place_frame(hwnd, rect)
+            except Exception as exc:
+                print(f"[Layout] Couldn't move that client: {exc}")
+
+        threading.Thread(target=_move, daemon=True, name="layout-map-move").start()
+        QTimer.singleShot(350, self._refresh_layout_map)
+        QTimer.singleShot(350, self._refresh_client_thumbnails)
+
+    def _layout_save_spots(self) -> None:
+        spots = client_layout_mod.capture(self._latest_clients)
+        if not spots:
+            QMessageBox.information(
+                self, "Use Running",
+                "No signed-in client window to take a spot from. Restore minimized clients first;\n"
+                "maximized ones are skipped too.",
+            )
+            return
+        slots = dict(self._layout_settings().slots)
+        slots.update(spots)
+        print(f"[Layout] Saved spots for {len(spots)} account(s)")
+        self._save_layout_slots(slots, apply=False)
+
+    def _layout_forget_spots(self) -> None:
+        if not self._layout_settings().slots:
+            return
+        if QMessageBox.question(
+            self, "Clear All", "Forget every planned spot?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self._layout_map.select("")
+        self._save_layout_slots({}, apply=False)
 
     def _relayout_client_cards(self) -> None:
         if not hasattr(self, "_clients_grid"):
@@ -9373,6 +10605,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         threading.Thread(target=tracker.close, args=(tuple(key),), daemon=True, name="close-client").start()
 
     def _on_clients_tile(self) -> None:
+        if self._layout_settings().mode != "off":
+            self._layout_tick(force=True)
+            return
         settings = actions.load_ui_settings()
         result = window_grid_mod.tile_roblox_windows(
             int(settings.get("window_grid_max_width", 0) or 0),
@@ -9862,7 +11097,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         self._chart_join_btn = QPushButton("  Join Game")
         self._chart_join_btn.setObjectName("primary")
-        self._chart_join_btn.setIcon(_svg_icon("play", "#FFFFFF", size=14))
+        self._chart_join_btn.setIcon(_svg_icon("play", INK, size=14))
         self._chart_join_btn.setMinimumHeight(36)
         self._chart_join_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._chart_join_btn.clicked.connect(self._on_charts_join)
@@ -10618,16 +11853,16 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         card_lay.addWidget(logo)
         card_lay.addSpacing(6)
 
-        name_lbl = QLabel("NIGHT MANAGER")
+        name_lbl = QLabel("Night Manager")
         name_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         name_lbl.setStyleSheet(
-            f"color: {CREAM}; font-size: 22px; font-weight: 800; letter-spacing: 5px;"
+            f"color: {TEXT}; font-family: {DISPLAY_FONT}; font-size: 24px; font-weight: 600;"
         )
         card_lay.addWidget(name_lbl)
 
         ver_lbl = QLabel(f"Version {APP_VERSION}  \u00b7  by NightHub")
         ver_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        ver_lbl.setStyleSheet(f"color: {ACCENT_TEXT}; font-size: 12px; font-weight: 600;")
+        ver_lbl.setStyleSheet(f"color: {FAINT}; font-size: 12px;")
         card_lay.addWidget(ver_lbl)
         card_lay.addSpacing(8)
 
@@ -10642,7 +11877,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         discord_btn = QPushButton("  Join the NightHub Discord")
         discord_btn.setObjectName("primary")
-        discord_btn.setIcon(_svg_icon("external", "#FFFFFF", size=14))
+        discord_btn.setIcon(_svg_icon("external", INK, size=14))
         discord_btn.setMinimumHeight(38)
         discord_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         discord_btn.clicked.connect(lambda: webbrowser.open(NIGHTHUB_DISCORD))
@@ -10702,6 +11937,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.setSpacing(6)
         ttl = QLabel("Output")
         ttl.setObjectName("sectionTitle")
         hdr.addWidget(ttl)
@@ -10714,40 +11950,27 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._console_view.setStyleSheet(
             f"QTextEdit {{"
             f"  background: {INPUT};"
-            f"  border: 1px solid {LINE};"
+            f"  border: 1px solid {LINE}; border-radius: 8px;"
             f"  color: {TEXT};"
-            f"  font-family: Consolas, 'Courier New', monospace;"
+            f"  font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace;"
             f"  font-size: 11px;"
-            f"  padding: 4px;"
+            f"  padding: 8px 10px;"
             f"}}"
         )
         lay.addWidget(self._console_view, 1)
 
-        _BTN_STYLE = (
-            f"QPushButton {{"
-            f"  background: {INPUT}; border: 1px solid {LINE};"
-            f"  color: {TEXT}; font-size: 11px; min-height: 26px; padding: 2px 8px;"
-            f"}}"
-            f"QPushButton:hover   {{ background: {SELECT}; }}"
-            f"QPushButton:pressed {{ background: {SELECT}; }}"
-        )
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(6)
-        btn_row.setContentsMargins(0, 0, 0, 0)
-
+        # Small actions in the header, out of the way of the log.
         copy_btn = QPushButton("Copy")
-        copy_btn.setStyleSheet(_BTN_STYLE)
+        copy_btn.setObjectName("ghost")
         copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(
             self._console_view.toPlainText()
         ))
-        btn_row.addWidget(copy_btn)
+        hdr.addWidget(copy_btn)
 
         clr_btn = QPushButton("Clear")
-        clr_btn.setStyleSheet(_BTN_STYLE)
+        clr_btn.setObjectName("ghost")
         clr_btn.clicked.connect(self._console_view.clear)
-        btn_row.addWidget(clr_btn)
-
-        lay.addLayout(btn_row)
+        hdr.addWidget(clr_btn)
 
         return panel
 
@@ -11252,7 +12475,7 @@ class _AutoRejoinAddWindow(QDialog):
         self._gscroll.setStyleSheet("background: transparent; border: none;")
 
         _gbar_widget = QWidget()
-        _gbar_widget.setStyleSheet("background: transparent;")
+        _gbar_widget.setStyleSheet(".QWidget { background: transparent; }")
         self._gbar_lay = QHBoxLayout(_gbar_widget)
         self._gbar_lay.setContentsMargins(0, 0, 0, 0)
         self._gbar_lay.setSpacing(4)
@@ -11364,8 +12587,8 @@ class _AutoRejoinAddWindow(QDialog):
         self._add_btn.setStyleSheet(
             f"QPushButton {{ background: {SELECT}; border: 1px solid {LINE};"
             f"  min-height: 30px; font-weight: 700; text-align: center; color: {TEXT}; }}"
-            f"QPushButton:hover   {{ background: #26335C; }}"
-            f"QPushButton:pressed {{ background: #0F1528; }}"
+            f"QPushButton:hover   {{ background: #2E3038; }}"
+            f"QPushButton:pressed {{ background: #16171C; }}"
         )
         self._add_btn.clicked.connect(self._on_add)
         right.addWidget(self._add_btn)

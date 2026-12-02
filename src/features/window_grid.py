@@ -258,17 +258,97 @@ def _place_window(hwnd: int, x: int, y: int, width: int, height: int) -> None:
         raise ctypes.WinError(ctypes.get_last_error())
 
 
+def frame_rect(hwnd: int) -> tuple[int, int, int, int]:
+    """The visible frame (x, y, width, height), the same box _place_window takes."""
+    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    inset_left, inset_top, inset_right, inset_bottom = _frame_insets(hwnd)
+    return (
+        left + inset_left,
+        top + inset_top,
+        right - left - inset_left - inset_right,
+        bottom - top - inset_top - inset_bottom,
+    )
+
+
+def place_frame(hwnd: int, rect: tuple[int, int, int, int]) -> None:
+    _place_window(hwnd, *(int(value) for value in rect))
+
+
+def monitors() -> list[tuple[tuple[int, int, int, int], tuple[int, int, int, int]]]:
+    """Every monitor as (full area, work area), each (left, top, right, bottom); primary first."""
+    found = []
+    for handle, _dc, _rect in win32api.EnumDisplayMonitors():
+        info = win32api.GetMonitorInfo(handle)
+        primary = bool(info.get("Flags", 0) & win32con.MONITORINFOF_PRIMARY)
+        found.append((not primary, tuple(info["Monitor"]), tuple(info["Work"])))
+    found.sort(key=lambda item: (item[0], item[1][0], item[1][1]))
+    return [(full, work) for _secondary, full, work in found]
+
+
+def monitor_work_areas() -> list[tuple[int, int, int, int]]:
+    """Every monitor's work area (left, top, right, bottom), the primary one first."""
+    return [work for _full, work in monitors()]
+
+
 def _grid_dimensions(
     count: int,
     available_width: int,
     max_cell_width: int,
+    columns: int = 0,
 ) -> tuple[int, int]:
-    if max_cell_width > 0:
+    if columns > 0:
+        columns = max(1, min(count, columns))
+    elif max_cell_width > 0:
         columns = max(1, min(count, available_width // max_cell_width))
     else:
         columns = math.ceil(math.sqrt(count))
     rows = math.ceil(count / columns)
     return columns, rows
+
+
+def grid_rects(
+    count: int,
+    work_area: tuple[int, int, int, int],
+    max_width: int = 0,
+    max_height: int = 0,
+    gap: int = 4,
+    columns: int = 0,
+) -> tuple[list[tuple[int, int, int, int]], int, int]:
+    """Cells (x, y, width, height) for `count` windows, row by row from the top-left.
+
+    A max size of 0 lets that side fill its share of the work area. Capped tiles pack
+    from the top-left corner and only shrink when too many windows don't fit at that size.
+    """
+    if count <= 0:
+        return [], 0, 0
+    left, top, right, bottom = work_area
+    available_width = right - left
+    available_height = bottom - top
+    max_cell_width = max_width + gap * 2 if max_width > 0 else 0
+    max_cell_height = max_height + gap * 2 if max_height > 0 else 0
+    columns, rows = _grid_dimensions(count, available_width, max_cell_width, columns)
+    grid_width = available_width
+    if max_cell_width:
+        grid_width = min(available_width, columns * max_cell_width)
+    grid_height = available_height
+    if max_cell_height:
+        grid_height = min(available_height, rows * max_cell_height)
+
+    rects = []
+    for index in range(count):
+        row = index // columns
+        column = index % columns
+        cell_left = left + column * grid_width // columns
+        cell_right = left + (column + 1) * grid_width // columns
+        cell_top = top + row * grid_height // rows
+        cell_bottom = top + (row + 1) * grid_height // rows
+        rects.append((
+            cell_left + gap,
+            cell_top + gap,
+            max(1, cell_right - cell_left - gap * 2),
+            max(1, cell_bottom - cell_top - gap * 2),
+        ))
+    return rects, columns, rows
 
 
 def tile_roblox_windows(
@@ -285,40 +365,14 @@ def tile_roblox_windows(
         )
 
     try:
-        left, top, right, bottom = _get_cursor_monitor_work_area()
-        available_width = right - left
-        available_height = bottom - top
-        gap = 4
-        max_cell_width = max_width + gap * 2 if max_width > 0 else 0
-        max_cell_height = max_height + gap * 2 if max_height > 0 else 0
-        columns, rows = _grid_dimensions(
-            len(windows), available_width, max_cell_width
+        rects, columns, rows = grid_rects(
+            len(windows), _get_cursor_monitor_work_area(), max_width, max_height
         )
-        # Capped tiles pack from the top-left corner and only shrink further
-        # when there are too many windows to fit at the requested size.
-        grid_width = available_width
-        if max_cell_width:
-            grid_width = min(available_width, columns * max_cell_width)
-        grid_height = available_height
-        if max_cell_height:
-            grid_height = min(available_height, rows * max_cell_height)
         moved = 0
 
-        for index, hwnd in enumerate(windows):
-            row = index // columns
-            column = index % columns
-            cell_left = left + column * grid_width // columns
-            cell_right = left + (column + 1) * grid_width // columns
-            cell_top = top + row * grid_height // rows
-            cell_bottom = top + (row + 1) * grid_height // rows
-
-            x = cell_left + gap
-            y = cell_top + gap
-            width = max(1, cell_right - cell_left - gap * 2)
-            height = max(1, cell_bottom - cell_top - gap * 2)
-
+        for hwnd, rect in zip(windows, rects):
             try:
-                _place_window(hwnd, x, y, width, height)
+                _place_window(hwnd, *rect)
                 moved += 1
             except Exception as exc:
                 print(f"[Window Grid] Failed to move window {hwnd}: {exc}")
