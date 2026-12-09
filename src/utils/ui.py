@@ -8201,6 +8201,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             lambda: free_resize_mod.get().stop(),
             lambda: self._daily_claim.shutdown() if getattr(self, "_daily_claim", None) else None,
             discord_rpc_mod.PRESENCE.stop,
+            _stop_app_signup,
         ):
             try:
                 step()
@@ -13209,6 +13210,23 @@ def _listen_for_other_instances(window) -> None:
     server.newConnection.connect(_on_connection)
 
 
+def _stop_app_signup() -> None:
+    """Exit during an app signup: close the Roblox app and put the user's files back first."""
+    from features import app_signup
+
+    app_signup.shutdown()
+
+
+def _recover_app_signup() -> None:
+    """Start after a crash during an app signup: put the user's Roblox files back."""
+    try:
+        from features import app_signup
+
+        app_signup.recover_interrupted_signup()
+    except Exception as exc:
+        print(f"[Account Creator] Restore check failed: {type(exc).__name__}: {exc}")
+
+
 def _sweep_stale_temp_files() -> None:
     try:
         updater_mod.cleanup_stale_update_dirs()
@@ -13243,6 +13261,7 @@ def main(icon_path: str | None = None) -> int:
         data_folder = get_data_dir()
         os.makedirs(data_folder, exist_ok=True)
         recover_interrupted_encryption_switch(data_folder)
+        _recover_app_signup()
         enc_cfg = EncryptionConfig(os.path.join(data_folder, "encryption_config.json"))
         password_required = (
             enc_cfg.is_encryption_enabled()

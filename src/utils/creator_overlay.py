@@ -4,13 +4,16 @@ Floating status card for the Account Creator's Roblox app mode.
 
 While Night Manager moves the mouse and types into the Roblox app, the user must keep their
 hands off; once Create Account is pressed it is the user's turn (any human check). The card
-says which, all the time, with motion that matches the state:
+says which, all the time:
 
-- hands off (opening, filling): coral, a spinning arc around a crossed-out mouse, a sweeping
-  shimmer along the bottom and a slowly turning glow along the border
-- your turn (human check): amber, a pulsing ring around a plain mouse, a breathing bar
-- saved: green, a check mark that draws itself and a short burst
-- failed or stopped: red cross
+- left: which account of how many (a big numeral) and how long the run has taken
+- right: a small state tag (a blinking square while hands are off), the title and one line
+  of detail, then a four-part track (Open, Fill in, Your check, Save)
+- when the run is done the track turns into a line that drains while the card waits to
+  close itself; a click closes it straight away
+
+Motion is kept to what carries meaning: the blinking tag, the working segment of the track,
+the colour change between states and the drain line.
 
 It is a frameless, always-on-top tool window that never takes focus, sits in the band above
 (or below) the centred Roblox app so it never covers a spot the creator clicks, and lets clicks
@@ -26,34 +29,38 @@ from PySide6.QtCore import (
     QEasingCurve, QPointF, QPropertyAnimation, QRectF, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (
-    QColor, QConicalGradient, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath,
+    QColor, QFont, QFontDatabase, QGuiApplication, QLinearGradient, QPainter, QPainterPath,
     QPen,
 )
 from PySide6.QtWidgets import QWidget
 
-_CARD = QColor("#131419")
-_LINE = QColor("#26282F")
+_CARD = QColor("#121318")
+_LINE = QColor("#25272E")
 _TEXT = QColor("#ECE6D8")
 _MUTED = QColor("#8E8B84")
 _FAINT = QColor("#5F5E5B")
-_CORAL = QColor("#E5626A")
+_COBALT = QColor("#4F7FE0")
 _AMBER = QColor("#E8B85C")
 _GREEN = QColor("#57C38A")
+_CORAL = QColor("#E5626A")
 
-_WIDTH, _HEIGHT = 480, 150
+_MARGIN = 8                      # room for the drop shadow around the card
+_WIDTH, _HEIGHT = 476, 158
+_LEFT_COLUMN = 92
 _APP_FRAME = (816, 669)          # the Roblox app at client 800 x 630, frame included (w, h)
 _STEPS = ("Open", "Fill in", "Your check", "Save")
+_AUTO_HIDE_MS = 4200
 
-# stage -> (colour, step index, hands off?)
+# stage -> (colour, step index, hands off?, tag)
 _STAGES = {
-    "ready": (_CORAL, 0, True),
-    "open": (_CORAL, 0, True),
-    "fill": (_CORAL, 1, True),
-    "check": (_AMBER, 2, False),
-    "saved": (_GREEN, 3, False),
-    "failed": (_CORAL, -1, False),
-    "stopping": (_FAINT, -1, False),
-    "done": (_GREEN, 4, False),
+    "ready": (_COBALT, 0, True, "Hands off"),
+    "open": (_COBALT, 0, True, "Hands off"),
+    "fill": (_COBALT, 1, True, "Hands off"),
+    "check": (_AMBER, 2, False, "Your turn"),
+    "saved": (_GREEN, 3, False, "Saved"),
+    "failed": (_CORAL, -1, False, "Problem"),
+    "stopping": (_FAINT, -1, False, "Stopping"),
+    "done": (_GREEN, 4, False, "Done"),
 }
 
 
@@ -73,6 +80,40 @@ def _alpha(color: QColor, alpha: float) -> QColor:
     return c
 
 
+_FAMILIES: set[str] | None = None
+_FONT_CACHE: dict[tuple, QFont] = {}
+
+
+def _family(*names: str) -> str:
+    """The first installed font family of `names` (Bahnschrift ships with Windows 10+)."""
+    global _FAMILIES
+    if _FAMILIES is None:
+        _FAMILIES = set(QFontDatabase.families())
+    for name in names:
+        if name in _FAMILIES:
+            return name
+    return "Segoe UI"
+
+
+def _font(points: float, weight=QFont.Weight.Normal, *, family: str = "Segoe UI",
+          spacing: float = 0.0) -> QFont:
+    key = (points, weight, family, spacing)
+    font = _FONT_CACHE.get(key)
+    if font is None:
+        font = QFont(family)
+        font.setPointSizeF(points)
+        font.setWeight(weight)
+        if spacing:
+            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing)
+        _FONT_CACHE[key] = font
+    return font
+
+
+def _clock(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
 class CreatorOverlay(QWidget):
     stop_requested = Signal()
 
@@ -90,16 +131,19 @@ class CreatorOverlay(QWidget):
         self.setMouseTracking(True)
 
         self._stage = "ready"
-        self._color = QColor(_CORAL)
-        self._from_color = QColor(_CORAL)
+        self._color = QColor(_COBALT)
+        self._from_color = QColor(_COBALT)
         self._color_t = 1.0
         self._title = ""
         self._detail = ""
         self._counter = ""
         self._step = 0
         self._stage_at = time.monotonic()
-        self._spin = 0.0
+        self._run_at = time.monotonic()
+        self._run_seconds: float | None = None
+        self._hide_at = 0.0
         self._last_tick = time.monotonic()
+        self._painted_second = -1
         self._stop_hover = False
         self._stop_enabled = True
         self._click_through = False
@@ -111,7 +155,7 @@ class CreatorOverlay(QWidget):
         self._fade = QPropertyAnimation(self, b"windowOpacity", self)
         self._slide = QPropertyAnimation(self, b"pos", self)
         for anim in (self._fade, self._slide):
-            anim.setDuration(380)
+            anim.setDuration(320)
             anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
@@ -137,14 +181,15 @@ class CreatorOverlay(QWidget):
         return x, area.top() + gap, True
 
     def popup(self) -> None:
-        self._hide_timer.stop()
+        if self._stage != "done":       # set_stage("done") starts the auto-hide: keep it
+            self._hide_timer.stop()
         x, y, through = self._target_pos()
         if through != self._click_through or not self.isVisible():
             self._click_through = through
             self.setWindowFlag(Qt.WindowType.WindowTransparentForInput, through)
         if not self.isVisible():
             self.setWindowOpacity(0.0)
-            self.move(x, y - 24)
+            self.move(x, y - 16)
             self.show()
             self._run(self._fade, 0.0, 1.0)
             self._run(self._slide, self.pos(), QPointF(x, y).toPoint())
@@ -154,11 +199,12 @@ class CreatorOverlay(QWidget):
         self._timer.start()
 
     def dismiss(self) -> None:
+        self._hide_timer.stop()
         if not self.isVisible():
             return
         self._run(self._fade, self.windowOpacity(), 0.0)
-        self._run(self._slide, self.pos(), self.pos() + QPointF(0, -18).toPoint())
-        QTimer.singleShot(400, self._after_fade)
+        self._run(self._slide, self.pos(), self.pos() + QPointF(0, -12).toPoint())
+        QTimer.singleShot(340, self._after_fade)
 
     def _after_fade(self) -> None:
         if self.windowOpacity() <= 0.05:
@@ -175,11 +221,17 @@ class CreatorOverlay(QWidget):
     # State
 
     def set_stage(self, stage: str, title: str, detail: str = "", counter: str | None = None) -> None:
-        color, step, _ = _STAGES.get(stage, _STAGES["open"])
+        color, step, _, _ = _STAGES.get(stage, _STAGES["open"])
+        now = time.monotonic()
+        if stage == "ready":
+            self._run_at = now
+            self._run_seconds = None
+        elif stage == "done" and self._run_seconds is None:
+            self._run_seconds = now - self._run_at
         if stage != self._stage:
             self._from_color = self._current_color()
             self._color_t = 0.0
-            self._stage_at = time.monotonic()
+            self._stage_at = now
         self._stage = stage
         self._color = QColor(color)
         if step >= 0:
@@ -191,7 +243,8 @@ class CreatorOverlay(QWidget):
         self._stop_enabled = stage in ("ready", "open", "fill", "check")
         self._hide_timer.stop()
         if stage == "done":
-            self._hide_timer.start(4200)
+            self._hide_at = now + _AUTO_HIDE_MS / 1000
+            self._hide_timer.start(_AUTO_HIDE_MS)
         self.update()
 
     @property
@@ -206,270 +259,242 @@ class CreatorOverlay(QWidget):
 
     def _tick(self) -> None:
         now = time.monotonic()
-        dt = min(0.05, now - self._last_tick)
+        dt = min(0.1, now - self._last_tick)
         self._last_tick = now
-        speed = 360.0 if self.hands_off() else 120.0
-        self._spin = (self._spin + speed * dt) % 360.0
+        # 60 fps while the track moves, 30 for the slow pulse and the drain line.
+        self._timer.setInterval(16 if self.hands_off() else 33)
         if self._color_t < 1.0:
-            self._color_t = min(1.0, self._color_t + dt / 0.35)
+            self._color_t = min(1.0, self._color_t + dt / 0.3)
         elif (
-            self._stage in ("saved", "failed", "stopping", "done")
+            self._stage in ("saved", "failed", "stopping")
             and now - self._stage_at > 1.0
             and self._windows_settled()
         ):
-            return      # every animation of these stages has ended: nothing to repaint
+            # Every animation of these stages has ended: only the clock still changes.
+            second = int(now - self._run_at)
+            if second == self._painted_second:
+                return
+        self._painted_second = int(now - self._run_at)
         self.update()
 
     def _windows_settled(self) -> bool:
         running = QPropertyAnimation.State.Running
         return self._fade.state() != running and self._slide.state() != running
 
-    # Stop button
+    # Mouse: the Stop button while a run is going, a click anywhere once it is done
+
+    def _card_rect(self) -> QRectF:
+        return QRectF(self.rect()).adjusted(_MARGIN, _MARGIN, -_MARGIN, -_MARGIN)
 
     def _stop_rect(self) -> QRectF:
-        return QRectF(self.width() - 76, 17, 54, 20)
+        card = self._card_rect()
+        return QRectF(card.right() - 14 - 52, card.top() + 11, 52, 22)
+
+    def _closable(self) -> bool:
+        return self._stage == "done" and not self._click_through
 
     def mouseMoveEvent(self, event):
         hover = self._stop_enabled and self._stop_rect().contains(event.position())
         if hover != self._stop_hover:
             self._stop_hover = hover
-            self.setCursor(Qt.CursorShape.PointingHandCursor if hover else Qt.CursorShape.ArrowCursor)
             self.update()
+        pointing = hover or self._closable()
+        self.setCursor(Qt.CursorShape.PointingHandCursor if pointing else Qt.CursorShape.ArrowCursor)
 
     def leaveEvent(self, event):
         self._stop_hover = False
         self.update()
 
     def mousePressEvent(self, event):
-        if (
-            event.button() == Qt.MouseButton.LeftButton
-            and self._stop_enabled
-            and self._stop_rect().contains(event.position())
-        ):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self._stop_enabled and self._stop_rect().contains(event.position()):
             self._stop_enabled = False
             self.stop_requested.emit()
             self.update()
+        elif self._closable():
+            self.dismiss()
 
     # Drawing
 
     def paintEvent(self, event):
         now = time.monotonic()
-        stage_age = now - self._stage_at
         color = self._current_color()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(6, 6, -6, -6)
-        radius = 16.0
+        card = self._card_rect()
+        radius = 9.0
 
-        # Soft outer glow in the stage colour.
-        glow = 0.10 + (0.06 * math.sin(now * 3.0) if self.hands_off() else 0.0)
-        for i, spread in enumerate((5.0, 3.0, 1.5)):
-            p.setPen(QPen(_alpha(color, glow * (i + 1) / 3), spread))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(rect.adjusted(-1, -1, 1, 1), radius + 1, radius + 1)
+        # A soft drop shadow so the card reads on any wallpaper.
+        p.setPen(Qt.PenStyle.NoPen)
+        for grow, alpha in ((7.0, 0.05), (4.5, 0.08), (2.5, 0.14)):
+            p.setBrush(QColor(0, 0, 0, round(255 * alpha)))
+            p.drawRoundedRect(card.adjusted(-grow, -grow + 2, grow, grow + 2),
+                              radius + grow, radius + grow)
 
-        card = QPainterPath()
-        card.addRoundedRect(rect, radius, radius)
-        p.fillPath(card, _alpha(_CARD, 0.97))
-
-        # Border: a turning sweep while hands are off, a still hairline otherwise.
-        if self.hands_off() or self._stage == "check":
-            cone = QConicalGradient(rect.center(), -self._spin)
-            cone.setColorAt(0.0, _alpha(color, 0.95))
-            cone.setColorAt(0.18, _alpha(color, 0.10))
-            cone.setColorAt(0.5, _alpha(_LINE, 1.0))
-            cone.setColorAt(0.82, _alpha(color, 0.10))
-            cone.setColorAt(1.0, _alpha(color, 0.95))
-            p.setPen(QPen(cone, 1.4))
-        else:
-            p.setPen(QPen(_alpha(color, 0.55), 1.2))
+        path = QPainterPath()
+        path.addRoundedRect(card, radius, radius)
+        p.fillPath(path, _CARD)
+        p.setPen(QPen(_alpha(_TEXT, 0.09), 1.0))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(rect, radius, radius)
+        p.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
 
-        self._draw_emblem(p, QPointF(rect.left() + 46, rect.top() + 52), color, now, stage_age)
+        self._draw_numeral(p, card, now)
 
-        # Text
-        left = rect.left() + 92
-        right = rect.right() - 18
-        eyebrow = "HANDS OFF" if self.hands_off() else {
-            "check": "YOUR TURN", "saved": "SAVED", "done": "FINISHED",
-            "failed": "PROBLEM", "stopping": "STOPPING",
-        }.get(self._stage, "")
-        p.setFont(self._font(8, QFont.Weight.Bold, spacing=1.6))
-        p.setPen(color)
-        p.drawText(QRectF(left, rect.top() + 14, 200, 14), Qt.AlignmentFlag.AlignVCenter, eyebrow)
-        if self._counter:
-            offset = p.fontMetrics().horizontalAdvance(eyebrow) + 8 if eyebrow else 0
-            p.setPen(_FAINT)
-            p.drawText(
-                QRectF(left + offset, rect.top() + 14, 220, 14), Qt.AlignmentFlag.AlignVCenter,
-                ("·  " if eyebrow else "") + self._counter.upper(),
-            )
+        divider_x = card.left() + _LEFT_COLUMN
+        p.setPen(QPen(_alpha(_TEXT, 0.07), 1.0))
+        p.drawLine(QPointF(divider_x, card.top() + 16), QPointF(divider_x, card.bottom() - 16))
 
-        p.setFont(self._font(13, QFont.Weight.DemiBold))
+        left = divider_x + 16
+        right = card.right() - 16
+        self._draw_tag(p, left, card.top() + 14, color, now)
+
+        p.setFont(_font(12, QFont.Weight.DemiBold))
         p.setPen(_TEXT)
-        title_rect = QRectF(left, rect.top() + 31, right - left, 22)
+        title_right = (self._stop_rect().left() - 10) if self._stop_enabled else right
+        title_rect = QRectF(left, card.top() + 34, title_right - left, 22)
         p.drawText(title_rect, Qt.AlignmentFlag.AlignVCenter,
-                   p.fontMetrics().elidedText(self._title, Qt.TextElideMode.ElideRight, int(title_rect.width())))
+                   p.fontMetrics().elidedText(self._title, Qt.TextElideMode.ElideRight,
+                                              int(title_rect.width())))
 
-        p.setFont(self._font(9))
+        p.setFont(_font(8.5))
         p.setPen(_MUTED)
-        p.drawText(QRectF(left, rect.top() + 54, right - left, 34),
+        p.drawText(QRectF(left, card.top() + 57, right - left, 44),
                    Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignTop, self._detail)
 
-        self._draw_steps(p, left, rect.top() + 96, right, color)
-        self._draw_bar(p, rect, color, now, stage_age)
+        if self._stage == "done":
+            self._draw_drain(p, left, right, card.bottom(), color, now)
+        else:
+            self._draw_track(p, left, right, card.bottom(), color, now)
         if self._stop_enabled:
             self._draw_stop(p)
         p.end()
 
-    @staticmethod
-    def _font(points: float, weight=QFont.Weight.Normal, spacing: float = 0.0) -> QFont:
-        font = QFont("Segoe UI")
-        font.setPointSizeF(points)
-        font.setWeight(weight)
-        if spacing:
-            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing)
-        return font
+    def _draw_numeral(self, p: QPainter, card: QRectF, now: float) -> None:
+        """Which account of how many, big, with the run's running time under it."""
+        current, total, label = self._numbers()
+        numeral = _family("Bahnschrift SemiBold", "Bahnschrift")
+        plain = _family("Bahnschrift", "Segoe UI")
+        x = card.left() + 20
+        baseline = card.top() + 62
 
-    def _draw_emblem(self, p: QPainter, c: QPointF, color: QColor, now: float, age: float) -> None:
-        stage = self._stage
-        # Halo
-        pulse = 0.5 + 0.5 * math.sin(now * (6.0 if self.hands_off() else 3.2))
-        halo = 25.0 + 3.0 * pulse
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_alpha(color, 0.10 + 0.08 * pulse))
-        p.drawEllipse(c, halo, halo)
-        p.setBrush(_alpha(color, 0.16))
-        p.drawEllipse(c, 21.0, 21.0)
+        p.setFont(_font(30, QFont.Weight.DemiBold, family=numeral))
+        p.setPen(_TEXT)
+        p.drawText(QPointF(x, baseline), current)
+        x += p.fontMetrics().horizontalAdvance(current) + 2
+        if total:
+            p.setFont(_font(13, family=plain))
+            p.setPen(_FAINT)
+            p.drawText(QPointF(x, baseline), f"/{total}")
 
-        ring = QRectF(c.x() - 27, c.y() - 27, 54, 54)
-        if stage in ("ready", "open", "fill"):
-            cone = QConicalGradient(c, -self._spin)
-            cone.setColorAt(0.0, color)
-            cone.setColorAt(0.75, _alpha(color, 0.0))
-            cone.setColorAt(1.0, _alpha(color, 0.0))
-            p.setPen(QPen(cone, 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawArc(ring, int(-self._spin * 16), int(-270 * 16))
-        elif stage == "check":
-            for k in range(2):
-                t = ((now * 0.8) + k * 0.5) % 1.0
-                p.setPen(QPen(_alpha(color, 0.6 * (1.0 - t)), 2.0))
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawEllipse(c, 22.0 + 12.0 * t, 22.0 + 12.0 * t)
+        p.setFont(_font(7.5, QFont.Weight.DemiBold, family=plain, spacing=0.9))
+        p.setPen(_FAINT)
+        p.drawText(QPointF(card.left() + 21, baseline + 18), label.upper())
 
-        if stage in ("saved", "done"):
-            self._draw_check(p, c, color, min(1.0, age / 0.45), age)
-        elif stage in ("failed", "stopping"):
-            self._draw_cross(p, c, color, min(1.0, age / 0.3))
-        else:
-            self._draw_mouse(p, c, color, crossed=self.hands_off(), now=now)
+        seconds = self._run_seconds if self._run_seconds is not None else now - self._run_at
+        p.setFont(_font(8, family=_family("Cascadia Mono", "Consolas")))
+        p.setPen(_MUTED)
+        p.drawText(QPointF(card.left() + 21, card.bottom() - 15), _clock(seconds))
 
-    def _draw_mouse(self, p: QPainter, c: QPointF, color: QColor, crossed: bool, now: float) -> None:
-        body = QRectF(c.x() - 8, c.y() - 12, 16, 24)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(_TEXT, 1.8))
-        p.drawRoundedRect(body, 8, 8)
-        wheel_y = c.y() - 7 + (0 if crossed else 2.0 * math.sin(now * 5))
-        p.drawLine(QPointF(c.x(), wheel_y), QPointF(c.x(), wheel_y + 4))
-        if crossed:
-            p.setPen(QPen(color, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(c.x() - 13, c.y() - 13), QPointF(c.x() + 13, c.y() + 13))
+    def _numbers(self) -> tuple[str, str, str]:
+        """(big number, total, label) from the counter text the window gave."""
+        words = self._counter.split()
+        digits = [w for w in words if w.isdigit()]
+        if len(digits) >= 2:
+            label = "created" if self._stage == "done" else "account"
+            return digits[0], digits[1], label
+        return "-", "", "account"
 
-    @staticmethod
-    def _draw_check(p: QPainter, c: QPointF, color: QColor, t: float, age: float) -> None:
-        # A burst of sparks, then the mark draws itself.
-        if age < 0.9:
-            burst = age / 0.9
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(_alpha(color, 0.8 * (1.0 - burst)))
-            for i in range(10):
-                angle = i * math.tau / 10
-                r = 20.0 + 16.0 * burst
-                p.drawEllipse(QPointF(c.x() + math.cos(angle) * r, c.y() + math.sin(angle) * r), 1.8, 1.8)
-        p.setBrush(_alpha(color, 0.9))
-        p.setPen(Qt.PenStyle.NoPen)
-        scale = 1.0 + 0.12 * math.sin(min(1.0, age / 0.35) * math.pi)
-        p.drawEllipse(c, 17.0 * scale, 17.0 * scale)
-        pts = [QPointF(c.x() - 7, c.y() + 0.5), QPointF(c.x() - 2, c.y() + 5.5), QPointF(c.x() + 8, c.y() - 5.5)]
-        first = math.dist((pts[0].x(), pts[0].y()), (pts[1].x(), pts[1].y()))
-        second = math.dist((pts[1].x(), pts[1].y()), (pts[2].x(), pts[2].y()))
-        length = (first + second) * t
-        path = QPainterPath(pts[0])
-        if length <= first:
-            f = length / first
-            path.lineTo(pts[0] + (pts[1] - pts[0]) * f)
-        else:
-            path.lineTo(pts[1])
-            f = (length - first) / second
-            path.lineTo(pts[1] + (pts[2] - pts[1]) * f)
-        p.setPen(QPen(QColor("#0B0C0F"), 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-                      Qt.PenJoinStyle.RoundJoin))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(path)
-
-    @staticmethod
-    def _draw_cross(p: QPainter, c: QPointF, color: QColor, t: float) -> None:
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_alpha(color, 0.85))
-        p.drawEllipse(c, 17.0, 17.0)
-        p.setPen(QPen(QColor("#0B0C0F"), 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        d = 6.0 * t
-        p.drawLine(QPointF(c.x() - d, c.y() - d), QPointF(c.x() + d, c.y() + d))
-        p.drawLine(QPointF(c.x() + d, c.y() - d), QPointF(c.x() - d, c.y() + d))
-
-    def _draw_steps(self, p: QPainter, left: float, top: float, right: float, color: QColor) -> None:
-        p.setFont(self._font(8, QFont.Weight.DemiBold))
-        fm = p.fontMetrics()
-        x = left
-        for index, name in enumerate(_STEPS):
-            done = index < self._step or self._stage in ("saved", "done") and index <= self._step
-            current = index == self._step and self._stage not in ("saved", "done", "failed", "stopping")
-            width = fm.horizontalAdvance(name) + 22
-            pill = QRectF(x, top, width, 20)
-            if current:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(_alpha(color, 0.18))
-                p.drawRoundedRect(pill, 10, 10)
-            dot = QPointF(x + 9, top + 10)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(color if (current or done) else _alpha(_FAINT, 0.6))
-            p.drawEllipse(dot, 3.0, 3.0)
-            p.setPen(_TEXT if current else (_MUTED if done else _FAINT))
-            p.drawText(QRectF(x + 15, top, width - 15, 20), Qt.AlignmentFlag.AlignVCenter, name)
-            x += width + 4
-            if x > right:
-                break
-
-    def _draw_bar(self, p: QPainter, rect: QRectF, color: QColor, now: float, age: float) -> None:
-        bar = QRectF(rect.left() + 18, rect.bottom() - 9, rect.width() - 36, 3)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(_alpha(_LINE, 1.0))
-        p.drawRoundedRect(bar, 1.5, 1.5)
+    def _draw_tag(self, p: QPainter, left: float, top: float, color: QColor, now: float) -> None:
+        tag = _STAGES.get(self._stage, _STAGES["open"])[3]
+        level = 1.0
         if self.hands_off():
-            span = bar.width() * 0.35
-            pos = ((now * 0.9) % 1.0) * (bar.width() + span) - span
-            grad = QLinearGradient(bar.left() + pos, 0, bar.left() + pos + span, 0)
-            grad.setColorAt(0.0, _alpha(color, 0.0))
-            grad.setColorAt(0.5, _alpha(color, 1.0))
-            grad.setColorAt(1.0, _alpha(color, 0.0))
-            p.setBrush(grad)
-            p.drawRoundedRect(bar, 1.5, 1.5)
+            level = 0.35 + 0.65 * (0.5 + 0.5 * math.cos(now * math.tau * 0.9))
         elif self._stage == "check":
-            p.setBrush(_alpha(color, 0.35 + 0.35 * math.sin(now * 2.4)))
-            p.drawRoundedRect(bar, 1.5, 1.5)
-        elif self._stage in ("saved", "done"):
-            fill = QRectF(bar)
-            fill.setWidth(bar.width() * min(1.0, age / 0.5))
-            p.setBrush(color)
-            p.drawRoundedRect(fill, 1.5, 1.5)
+            level = 0.55 + 0.45 * (0.5 + 0.5 * math.cos(now * math.tau * 0.5))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_alpha(color, level))
+        p.drawRect(QRectF(left, top + 5, 7, 7))
+        p.setFont(_font(8.5, QFont.Weight.DemiBold,
+                        family=_family("Bahnschrift SemiBold", "Bahnschrift"), spacing=0.3))
+        p.setPen(color)
+        p.drawText(QRectF(left + 13, top, 200, 17), Qt.AlignmentFlag.AlignVCenter, tag)
+
+    def _draw_track(self, p: QPainter, left: float, right: float, bottom: float,
+                    color: QColor, now: float) -> None:
+        """Open / Fill in / Your check / Save: one segment each, the working one moving."""
+        gap = 6.0
+        width = (right - left - gap * (len(_STEPS) - 1)) / len(_STEPS)
+        bar_y = bottom - 17
+        label_font = _font(8, family=_family("Bahnschrift", "Segoe UI"))
+        age = now - self._stage_at
+        ended = self._stage in ("failed", "stopping")
+        for index, name in enumerate(_STEPS):
+            x = left + index * (width + gap)
+            bar = QRectF(x, bar_y, width, 3)
+            done = index < self._step or (self._stage == "saved" and index == self._step)
+            current = index == self._step and not done
+
+            p.setFont(label_font)
+            p.setPen(_TEXT if current and not ended else (_MUTED if done else _FAINT))
+            p.drawText(QRectF(x, bar_y - 18, width, 14),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
+
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(_LINE)
+            p.drawRect(bar)
+            if done:
+                fill = QRectF(bar)
+                if self._stage == "saved" and index == self._step:
+                    fill.setWidth(width * min(1.0, age / 0.4))
+                p.setBrush(_alpha(color if self._stage == "saved" else _TEXT, 0.75))
+                p.drawRect(fill)
+            elif current and ended:
+                p.setBrush(color)
+                p.drawRect(bar)
+            elif current and self.hands_off():
+                # A short block that runs along the segment while Night Manager works.
+                block = width * 0.3
+                pos = ((now * 0.8) % 1.0) * (width + block) - block
+                start, end = max(x, x + pos), min(x + width, x + pos + block)
+                if end > start:
+                    p.setBrush(color)
+                    p.drawRect(QRectF(start, bar_y, end - start, 3))
+            elif current:
+                p.setBrush(_alpha(color, 0.45 + 0.35 * math.sin(now * 2.2)))
+                p.drawRect(bar)
+
+    def _draw_drain(self, p: QPainter, left: float, right: float, bottom: float,
+                    color: QColor, now: float) -> None:
+        """Once the run is done: a line that drains until the card closes itself."""
+        remaining = max(0.0, self._hide_at - now)
+        bar_y = bottom - 17
+        p.setFont(_font(8, family=_family("Bahnschrift", "Segoe UI")))
+        p.setPen(_FAINT)
+        note = f"Closes in {math.ceil(remaining)} s" if remaining > 0 else "Closing"
+        p.drawText(QRectF(left, bar_y - 18, right - left, 14),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, note)
+        if not self._click_through:
+            p.drawText(QRectF(left, bar_y - 18, right - left, 14),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                       "Click to close")
+        bar = QRectF(left, bar_y, right - left, 3)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_LINE)
+        p.drawRect(bar)
+        share = remaining / (_AUTO_HIDE_MS / 1000)
+        grad = QLinearGradient(bar.left(), 0, bar.right(), 0)
+        grad.setColorAt(0.0, color)
+        grad.setColorAt(1.0, _alpha(color, 0.55))
+        p.setBrush(grad)
+        p.drawRect(QRectF(bar.left(), bar_y, bar.width() * share, 3))
 
     def _draw_stop(self, p: QPainter) -> None:
         r = self._stop_rect()
-        p.setPen(QPen(_alpha(_TEXT, 0.35 if self._stop_hover else 0.16), 1.0))
-        p.setBrush(_alpha(_TEXT, 0.08) if self._stop_hover else Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(r, 7, 7)
-        p.setFont(self._font(8, QFont.Weight.DemiBold))
+        p.setPen(QPen(_alpha(_TEXT, 0.40 if self._stop_hover else 0.14), 1.0))
+        p.setBrush(_alpha(_CORAL, 0.16) if self._stop_hover else Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 4, 4)
+        p.setFont(_font(8.5, QFont.Weight.DemiBold))
         p.setPen(_TEXT if self._stop_hover else _MUTED)
         p.drawText(r, Qt.AlignmentFlag.AlignCenter, "Stop")
 
@@ -501,15 +526,26 @@ def stage_text(event: dict) -> tuple[str, str, str]:
             "Starting the next account. Hands off again in a moment." if more else \
             "The account is in your list."
     if stage == "failed":
-        return stage, "This account wasn't created", str(event.get("message") or "")
+        more = event.get("index", 0) + 1 < event.get("total", 1)
+        detail = str(event.get("message") or "")
+        if more:
+            detail = (detail + " " if detail else "") + "Moving on to the next one."
+        return stage, f"Account {event.get('index', 0) + 1} wasn't created", detail
     if stage == "stopping":
         return stage, "Stopping", "Closing the Roblox app and putting your files back."
     created, total = event.get("created", 0), event.get("total", 0)
+    failed = [n for n in event.get("failed") or [] if isinstance(n, int)]
     title = "Stopped" if event.get("stopped") else ("All done" if created else "Finished")
-    return "done", title, f"Created {created} of {total} account(s). You can use your PC again."
+    detail = f"Created {created} of {total} account(s)."
+    if failed:
+        which = ", ".join(str(n) for n in failed)
+        detail += f" Account{'s' if len(failed) > 1 else ''} {which} failed, see the log."
+    return "done", title, detail + " You can use your PC again."
 
 
 def counter_text(event: dict) -> str | None:
+    if event.get("stage") == "done" and "created" in event and "total" in event:
+        return f"{event['created']} of {event['total']} created"
     if "index" in event and "total" in event:
         return f"Account {event['index'] + 1} of {event['total']}"
     return None

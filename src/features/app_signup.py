@@ -186,6 +186,75 @@ def read_app_cookie(path: Path | None = None) -> str:
     return parse_cookie_text(plain.decode("utf-8", "replace"))
 
 
+_RESTORE_FILE = "app_signup_restore.json"
+
+
+def _restore_path() -> Path:
+    from utils.app_paths import get_data_dir
+
+    return Path(get_data_dir()) / _RESTORE_FILE
+
+
+def _storage_files() -> dict[str, Path]:
+    return {"RobloxCookies.dat": cookie_file(), "appStorage.json": app_storage_file()}
+
+
+def _write_restore_copy(saved: dict[Path, bytes | None]) -> None:
+    """Keeps the user's files on disk too while a signup runs, so a crash or a killed
+    Night Manager can't leave their Roblox signed out: recover_interrupted_signup() puts
+    them back at the next start. RobloxCookies.dat is already DPAPI-encrypted."""
+    by_path = {path: name for name, path in _storage_files().items()}
+    payload = {
+        by_path[path]: (base64.b64encode(data).decode("ascii") if data is not None else None)
+        for path, data in saved.items()
+    }
+    target = _restore_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_suffix(".tmp")
+    temp.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(temp, target)
+
+
+def recover_interrupted_signup() -> bool:
+    """At startup: puts back the files a signup that never finished left behind.
+    True when a copy was found and every file was restored."""
+    path = _restore_path()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as exc:
+        print(f"[Account Creator] Restore copy unreadable, left in place: {exc}")
+        return False
+    files = _storage_files()
+    restored = True
+    for name, encoded in payload.items():
+        target = files.get(name)
+        if target is None:
+            continue
+        data = base64.b64decode(encoded) if encoded is not None else None
+        restored = _write_bytes(target, data) and restored
+    if restored:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        print("[Account Creator] Put back the Roblox files an unfinished signup left behind.")
+    else:
+        print("[Account Creator] Could not put back every Roblox file; will try again next start.")
+    return restored
+
+
+def shutdown(timeout: float = 15.0) -> None:
+    """On exit: stops a running signup and waits for it to close the app and put the user's
+    files back (the worker is a daemon thread, so exiting would cut that short)."""
+    if not is_running():
+        return
+    cancel()
+    if _run_lock.acquire(timeout=timeout):
+        _run_lock.release()
+
+
 def _write_bytes(path: Path, data: bytes | None) -> bool:
     for _ in range(20):
         try:
@@ -213,6 +282,10 @@ class _SignedOutStorage:
     def __enter__(self):
         from features import account_actions
 
+        # A copy left by a run that never finished holds the user's real files: put those
+        # back first, never write over that copy with what is on disk now.
+        if _restore_path().exists() and not recover_interrupted_signup():
+            raise OSError("Roblox files from an earlier signup could not be put back.")
         self._resume = account_actions.suspend_shared_file_locks()
         try:
             saved: dict[Path, bytes | None] = {}
@@ -223,6 +296,7 @@ class _SignedOutStorage:
                     saved[path] = None
             # Only files that were read are put back, so a failed read never wipes one.
             self._saved = saved
+            _write_restore_copy(saved)
             if saved[cookie_file()] and not _write_bytes(cookie_file(), b""):
                 raise OSError("RobloxCookies.dat could not be emptied.")
         except BaseException:
@@ -233,9 +307,16 @@ class _SignedOutStorage:
     def __exit__(self, *_):
         from features import account_actions
 
+        restored = True
         for path, data in self._saved.items():
             if not _write_bytes(path, data):
+                restored = False
                 print(f"[Account Creator] Could not restore {path.name}.")
+        if self._saved and restored:
+            try:
+                _restore_path().unlink()
+            except OSError:
+                pass
         self._saved = {}
         if self._resume:
             account_actions.resume_shared_file_locks()
@@ -587,45 +668,86 @@ def _birthday(app: _App, picker: dict, width: int) -> bool:
     return app.click(cx, picker["confirm"])
 
 
+def _why(app: _App) -> str:
+    """Why a step on the app just failed, for the log: window gone, Stop pressed, another
+    window in front (named, since that is the usual cause), or what the app shows now."""
+    if _cancel.is_set():
+        return "Stop was pressed"
+    if not app.alive():
+        return "the Roblox app window closed"
+    front = _user32().GetForegroundWindow()
+    if front != app.hwnd:
+        return f"another window took the front ({_program_of(front)})"
+    try:
+        kind = app.look()["kind"]
+    except Exception:
+        kind = "unknown"
+    return f"the app shows the '{kind}' screen"
+
+
+def _program_of(hwnd) -> str:
+    """The exe name behind a window (never its title, which can hold private text)."""
+    try:
+        import psutil
+
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        return psutil.Process(pid).name()
+    except Exception:
+        return "unknown program"
+
+
 def _fill_form(app: _App, profile: dict, width: int, log) -> str:
-    """Fills the form and presses Create Account. Returns the username typed, or ""."""
+    """Fills the form and presses Create Account. Returns the username typed, or "".
+    Every way out without a username logs which step failed and why."""
     cx = width // 2
+
+    def failed(step: str) -> str:
+        log(f"Form step failed: {step}; {_why(app)}.")
+        return ""
+
     form = app.wait_for(("form",), 20)
     if not form:
-        return ""
+        return failed("the signup form did not show within 20 s")
+    log(f"Form found with {len(form['inputs'])} box(es).")
     if len(form["inputs"]) >= 3:
         picker = app.press_until(cx, form["inputs"][-3], ("picker",), tries=3)
-        if not picker or not _birthday(app, picker, width):
-            return ""
+        if not picker:
+            return failed("the birthday picker did not open after 3 presses")
+        if not _birthday(app, picker, width):
+            return failed("setting the birthday wheels")
         form = app.wait_for(("form",), 10)
         if not form:
-            return ""
+            return failed("the form did not come back after Confirm Birthday")
 
     usernames = list(profile["usernames"])
     username = usernames.pop(0)
     if not app.type_into(cx, form["inputs"][-2], username):
-        return ""
+        return failed("typing the username")
     time.sleep(1.5)
     form = app.wait_for(("form",), 10)
-    if not form or not app.type_into(cx, form["inputs"][-1], profile["password"]):
-        return ""
+    if not form:
+        return failed("the form went away after typing the username")
+    if not app.type_into(cx, form["inputs"][-1], profile["password"]):
+        return failed("typing the password")
 
     for _ in range(4):
         time.sleep(2.0)
         form = app.wait_for(("form",), 10)
         if not form:
-            return ""
+            return failed("the form went away before Create Account")
         if form["enabled"]:
             log(f"Pressing Create Account for {username}.")
-            return username if app.click(cx, form["button"]) else ""
+            if app.click(cx, form["button"]):
+                return username
+            return failed("pressing Create Account")
         if not usernames:
-            break
+            return failed("Create Account stayed greyed out and no usernames are left")
         # The name is taken or not allowed: the username box is the one above the password.
         username = usernames.pop(0)
         log(f"Username refused, trying {username}.")
         if not app.type_into(cx, form["inputs"][-2], username, clear=True):
-            return ""
-    return ""
+            return failed("typing the next username")
+    return failed("Create Account stayed greyed out after 4 usernames")
 
 
 def _create_one(manager, exe: str, profile: dict, log) -> OperationResult:
@@ -651,7 +773,6 @@ def _create_one(manager, exe: str, profile: dict, log) -> OperationResult:
 
 
 def _drive(manager, exe: str, profile: dict, log, started: list) -> OperationResult:
-    from classes.roblox_api import RobloxAPI
     import features.presence as presence_mod
 
     hwnd = 0
@@ -718,14 +839,16 @@ def _drive(manager, exe: str, profile: dict, log, started: list) -> OperationRes
     log("Waiting for the account. Complete any check Roblox shows in the app.")
     _emit("check", username=username)
     deadline = time.monotonic() + ACCOUNT_TIMEOUT_SECONDS
-    cookie = ""
-    while time.monotonic() < deadline and not _cancel.is_set():
-        cookie = read_app_cookie()
-        if cookie or process.poll() is not None:
+    found = None
+    rejected: set[str] = set()
+    while not found and time.monotonic() < deadline and not _cancel.is_set():
+        exited = process.poll() is not None
+        found = _new_account_cookie(username, rejected, log)
+        if exited:
             break
         time.sleep(1.0)
-    cookie = cookie or read_app_cookie()
-    if not cookie:
+    found = found or _new_account_cookie(username, rejected, log)   # signed in just now
+    if not found:
         return OperationResult.failure(
             "APP_SIGNUP_UNFINISHED", "Account Not Created",
             "The Roblox app did not sign a new account in "
@@ -733,13 +856,14 @@ def _drive(manager, exe: str, profile: dict, log, started: list) -> OperationRes
             retryable=True,
         )
 
-    try:
-        name, user_id = RobloxAPI.get_user_info_from_api(cookie)
-    except Exception:
-        name, user_id = "", 0
-    if not name or name == "Unknown":     # the lookup failed: keep the name that was typed
-        name = username
+    cookie, name, user_id = found
     with manager._accounts_lock:
+        if name in manager.accounts:
+            # Never write over a saved account (its password and note would be lost).
+            return OperationResult.failure(
+                "APP_SIGNUP_DUPLICATE", "Account Already Saved",
+                f"{name} is already in your list, so it was left as it is.",
+            )
         manager.accounts[name] = {
             "username": name,
             "cookie": cookie,
@@ -756,6 +880,30 @@ def _drive(manager, exe: str, profile: dict, log, started: list) -> OperationRes
     # Let the app finish its own sign-in calls before it is closed.
     time.sleep(2.0)
     return OperationResult.success(f"Created {name}.", data={"username": name})
+
+
+def _new_account_cookie(username: str, rejected: set[str], log) -> tuple[str, str, int] | None:
+    """(cookie, name, user id) once the sign-in file holds the account just made.
+
+    Multi Roblox's lock on that file is let go during a signup, so a Roblox client that is
+    already running can write its own account's sign-in there. A cookie whose account is
+    not the one typed is skipped (and remembered, so it is looked up only once)."""
+    from classes.roblox_api import RobloxAPI
+
+    cookie = read_app_cookie()
+    if not cookie or cookie in rejected:
+        return None
+    try:
+        name, user_id = RobloxAPI.get_user_info_from_api(cookie)
+    except Exception:
+        name, user_id = "", 0
+    if not name or name == "Unknown":     # the lookup failed: keep the name that was typed
+        return cookie, username, 0
+    if name.lower() != username.lower():
+        rejected.add(cookie)
+        log("Skipped a sign-in written by another Roblox client; still waiting for the new account.")
+        return None
+    return cookie, name, user_id or 0
 
 
 def create_accounts(
@@ -783,6 +931,7 @@ def create_accounts(
     _progress_state.update(callback=progress, index=0, total=len(profiles))
     created: list[str] = []
     failures: list[OperationResult] = []
+    failed_at: list[int] = []        # 1-based account numbers, for the card's summary
     try:
         for index, profile in enumerate(profiles):
             if _cancel.is_set():
@@ -800,12 +949,13 @@ def create_accounts(
                 ))
                 break
             failures.append(result)
-            log(f"{result.code}: {result.message}")
+            failed_at.append(index + 1)
+            log(f"Account {index + 1}: {result.code}: {result.message}")
             _emit("failed", message=result.message)
             if result.code in ("APP_SIGNUP_UNFINISHED", "APP_SIGNED_IN", "APP_WINDOW_MISSING"):
                 break
     finally:
-        _emit("done", created=len(created), stopped=_cancel.is_set())
+        _emit("done", created=len(created), stopped=_cancel.is_set(), failed=failed_at)
         _progress_state.update(callback=None)
         _run_lock.release()
     return created, failures
