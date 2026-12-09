@@ -22,7 +22,6 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 
 DEFAULT_SIZE = (320, 240)
-PATCH = (36, 20)
 CHECK_LIMIT = 24.0
 MATCH_LIMIT = 13.0          # mean |difference| (0-255, on the softened picture) a match may have
 _PW_RENDERFULLCONTENT = 0x2

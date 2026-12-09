@@ -261,6 +261,23 @@ def is_valid_roblox_game_client(
     except Exception:
         return process_name_lower == "robloxplayerbeta.exe" if process_name_lower else False
 
+
+_EXCLUDED_PIDS: set[int] = set()
+
+
+def exclude_pid(pid: int) -> None:
+    """Hides a Roblox process from every client feature (the Account Creator's Roblox app
+    is not a game client: no tracking, tiling, anti-AFK or crash alerts for it)."""
+    with _PROCESS_CACHE_LOCK:
+        _EXCLUDED_PIDS.add(int(pid))
+        _PROCESS_CACHE.pop(int(pid), None)
+
+
+def include_pid(pid: int) -> None:
+    with _PROCESS_CACHE_LOCK:
+        _EXCLUDED_PIDS.discard(int(pid))
+
+
 def get_roblox_processes(
     force: bool = False,
     max_age: float = _PROCESS_CACHE_MAX_AGE,
@@ -288,6 +305,8 @@ def get_roblox_processes(
                     continue
 
                 pid = int(process.info["pid"])
+                if pid in _EXCLUDED_PIDS:
+                    continue
                 if not is_valid_roblox_game_client(pid, process_name):
                     continue
 
@@ -384,7 +403,6 @@ class PresenceScanner:
         self._pid_uid_cache: dict[int, tuple[float, str, str]] = {} # pid -> (create_time, user_id, log_path)
         self._process_cache: dict[int, tuple[float, psutil.Process]] = {}
         self._logical_cpu_count = max(1, psutil.cpu_count() or 1)
-        self.latest_snapshot: dict[str, dict] = {}
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -405,7 +423,6 @@ class PresenceScanner:
             thread.join(timeout=1.5)
         self._pid_uid_cache.clear()
         self._process_cache.clear()
-        self.latest_snapshot = {}
 
     def _run(self) -> None:
         while not self._stop_evt.is_set():
@@ -456,7 +473,6 @@ class PresenceScanner:
 
             uid_map = _build_uid_map(self._manager)
             if not uid_map:
-                self.latest_snapshot = {}
                 self._on_update({})
                 return
 
@@ -517,7 +533,6 @@ class PresenceScanner:
                 )
                 snapshot[username] = entry
 
-            self.latest_snapshot = snapshot
             try:
                 self._on_update(snapshot)
             except Exception:

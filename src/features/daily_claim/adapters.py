@@ -1,6 +1,5 @@
 """
-Game adapters: how one experience's daily reward is found, claimed and verified, and the
-optional inspection providers used to learn that.
+Game adapters: how one experience's daily reward is found, claimed and verified.
 
 An adapter never decides the outcome itself; it reports `Observation`s and
 `verification.decide` turns them into an `Outcome`. Pressing a button is never proof of a claim.
@@ -205,35 +204,3 @@ class SimulatedAdapter:
         if action == "silent":
             return Observation(RewardState.UNKNOWN, 0.2, "no confirmation seen", "simulated")
         return self.detect_reward(ctx)
-
-
-# Inspection providers (diagnostics only)
-
-class GameInspectionProvider(Protocol):
-    name: str
-
-    def connected(self) -> bool: ...
-    def capabilities(self) -> list[str]: ...
-    def observe(self, target: str) -> dict: ...
-
-
-class NullInspectionProvider:
-    """No inspection source. An MCP server attached to Claude is not reachable from this app, so
-    a provider is added here only for a source the app itself can talk to, built from that
-    source's real, documented interface."""
-
-    name = "none"
-
-    def connected(self) -> bool:
-        return False
-
-    def capabilities(self) -> list[str]:
-        return []
-
-    def observe(self, target: str) -> dict:
-        return {"ok": False, "reason": "no inspection provider is connected"}
-
-
-ADAPTERS: dict[str, Callable[[], GameAutomationAdapter]] = {
-    AnimeDiceAdapter.game_id: AnimeDiceAdapter,
-}

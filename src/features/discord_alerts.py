@@ -130,10 +130,3 @@ def notify(kind: str, account: str, text: str = "") -> None:
     })
 
 
-def send_test() -> None:
-    _POSTER.push({
-        "title": "Test alert",
-        "description": "NIGHT MANAGER can post client alerts here.",
-        "color": 0x3498DB,
-        "footer": {"text": _FOOTER},
-    })

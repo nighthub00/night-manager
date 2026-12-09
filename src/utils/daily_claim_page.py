@@ -107,8 +107,6 @@ class DailyClaimPage(QWidget):
         self._selected = selected_usernames
         self._group_names = group_names
         self._dirty = True
-        self._shown_session: int | None = None
-        self._shown_simulation: bool | None = None
         bridge.event.connect(self._on_event)
         self._build()
         self._timer = QTimer(self)

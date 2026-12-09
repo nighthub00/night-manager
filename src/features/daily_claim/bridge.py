@@ -157,11 +157,6 @@ class ExecutorBridge:
         with self._cond:
             return list(self._peers)
 
-    def state_of(self, user_id: str) -> dict | None:
-        with self._cond:
-            peer = self._peers.get(str(user_id))
-            return dict(peer.state) if peer else None
-
     def wait_for(self, user_id: str, timeout: float, cancel: threading.Event | None = None,
                  loaded: bool = True) -> dict:
         """Waits for the account's script to connect (and its game data to load)."""

@@ -183,16 +183,6 @@ class ClaimStore:
                 (game_id, name, json.dumps(config, sort_keys=True)),
             )
 
-    def get_profile(self, game_id: str) -> dict | None:
-        row = self._one("SELECT * FROM GameProfiles WHERE GameIdentifier=?", (game_id,))
-        if row is None:
-            return None
-        try:
-            config = json.loads(row["AutomationConfiguration"] or "{}")
-        except ValueError:
-            config = {}
-        return {"game_id": row["GameIdentifier"], "name": row["GameName"], "config": config}
-
     # sessions
 
     def create_session(self, game_id: str, trigger: str, account_group: str, settings: dict) -> int:
@@ -424,14 +414,6 @@ class ClaimStore:
         return {r["AccountId"]: dict(r) for r in self._all(
             "SELECT * FROM AccountClaimState WHERE GameIdentifier=?", (game_id,))}
 
-    def accounts_with_terminal_task_since(self, game_id: str, since: float, trigger: str) -> set[str]:
-        rows = self._all(
-            """SELECT DISTINCT t.AccountId FROM ClaimTasks t JOIN ClaimSessions s ON s.SessionId=t.SessionId
-               WHERE t.GameIdentifier=? AND s.Trigger=? AND t.CreatedAt>=?""",
-            (game_id, trigger, since),
-        )
-        return {r["AccountId"] for r in rows}
-
     # schedule
 
     def get_schedule(self) -> dict:
@@ -455,10 +437,3 @@ _DEFAULT_STORE: ClaimStore | None = None
 _DEFAULT_LOCK = threading.Lock()
 
 
-def default_store() -> ClaimStore:
-    global _DEFAULT_STORE
-    with _DEFAULT_LOCK:
-        if _DEFAULT_STORE is None:
-            from utils.app_paths import get_data_dir
-            _DEFAULT_STORE = ClaimStore(os.path.join(get_data_dir(), "daily_claim.sqlite3"))
-        return _DEFAULT_STORE

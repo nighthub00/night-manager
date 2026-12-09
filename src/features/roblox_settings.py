@@ -82,26 +82,8 @@ def get_settings_path() -> Path | None:
     return Path(local_appdata) / "Roblox" / _SETTINGS_FILENAME
 
 
-def _get_ui_settings_path() -> Path:
-    return Path(get_data_dir()) / _UI_SETTINGS_FILENAME
-
-
 def _load_ui_settings() -> dict:
     return settings_store_mod.load()
-
-
-def _save_ui_settings(settings: dict) -> OperationResult:
-    path = _get_ui_settings_path()
-    try:
-        settings_store_mod.replace(settings)
-        return OperationResult.success()
-    except (OSError, TypeError, ValueError) as exc:
-        return OperationResult.failure(
-            "ROBLOX_SETTINGS_CONFIG_WRITE_FAILED",
-            "Roblox Settings Configuration Could Not Be Saved",
-            "The Roblox settings configuration could not be saved.",
-            detail=f"Path: {path}\n{type(exc).__name__}: {exc}",
-        )
 
 
 def get_local_profile_path() -> Path:
@@ -379,8 +361,6 @@ def _load_profile_for_edit() -> tuple[dict | None, OperationResult | None]:
     return profile, None
 
 
-
-
 def save_advanced_setting(key: str, value: str) -> OperationResult:
     with _WRITE_LOCK:
         return _save_advanced_setting(key, value)
@@ -500,19 +480,6 @@ def _validate_managed_value(key: str, value: str) -> OperationResult:
         return OperationResult.success(data=str(parsed))
 
     return OperationResult.success(data=str(value))
-
-
-def _customization_signature(config: dict[str, object]) -> str:
-    values = (
-        bool(config.get("auto_apply", False)),
-        bool(config.get("framerate_enabled", False)),
-        str(config.get("framerate_value", "")),
-        bool(config.get("master_volume_enabled", False)),
-        str(config.get("master_volume_value", "")),
-        bool(config.get("start_quality_enabled", False)),
-        str(config.get("start_quality_value", "")),
-    )
-    return repr(values)
 
 
 def _clear_auto_apply_cache() -> None:
@@ -979,8 +946,6 @@ def _update_profile_sources(profile: dict, data: dict) -> None:
     }
 
 
-
-
 def _apply_profile(
     profile: dict,
     include_advanced: bool,
@@ -1004,7 +969,6 @@ def _apply_profile(
         if not advanced_result:
             return advanced_result
         changes.update(dict(advanced_result.data or {}))
-
 
     current_hash = str(data.get("file_hash", ""))
     current_read_only = bool(data.get("read_only", False))
@@ -1112,17 +1076,6 @@ def apply_saved_customizations_async(settings: dict | None, on_done) -> None:
         daemon=True,
         name="roblox-settings-auto-apply",
     ).start()
-
-
-def set_framerate_cap(fps: int) -> OperationResult:
-    loaded = load_settings()
-    if not loaded:
-        return loaded
-    return apply_settings(
-        {"FramerateCap": str(fps)},
-        expected_hash=loaded.data.get("file_hash", ""),
-        framerate_locked=None,
-    )
 
 
 def unlock_framerate_cap() -> OperationResult:

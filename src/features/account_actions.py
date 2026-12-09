@@ -67,7 +67,26 @@ def save_recent_game(place_id: str, name: str, private_server: str = "") -> None
         "private_server": private_server,
         "private": bool(private_server),
     })
-    games = games[:20]
+    _write_recent_games(games[:20])
+
+
+def remove_recent_game(place_id: str, private_server: str = "") -> None:
+    """Drops one entry (the same place with another private server stays)."""
+    games = load_recent_games()
+    kept = [
+        g for g in games
+        if not (str(g.get("place_id")) == str(place_id)
+                and str(g.get("private_server", "")) == str(private_server or ""))
+    ]
+    if len(kept) != len(games):
+        _write_recent_games(kept)
+
+
+def clear_recent_games() -> None:
+    _write_recent_games([])
+
+
+def _write_recent_games(games: list[dict]) -> None:
     os.makedirs(_DATA_DIR, exist_ok=True)
     descriptor, temp_path = tempfile.mkstemp(
         prefix=".recent_games.", suffix=".tmp", dir=_DATA_DIR
@@ -256,29 +275,6 @@ def join_place_all(manager, usernames: list[str], place_id: str, private_server_
         on_done(bool(result), result)
 
     threading.Thread(target=_worker, daemon=True, name="join-all").start()
-
-
-def join_vip_server(manager, username: str, vip_url: str, on_done: Callable[[bool, str], None] = lambda *_: None) -> None:
-    S = load_ui_settings()
-    launcher = S.get("roblox_launcher", "default")
-    custom_path = S.get("custom_roblox_launcher_path", "")
-    print(f"[INFO] join_vip_server: {username} -> {vip_url}")
-    def _worker():
-        try:
-            result = ensure_result(manager.launch_roblox(
-                username, "",
-                private_server_id=vip_url,
-                launcher_preference=launcher,
-                custom_launcher_path=custom_path,
-            ))
-            print(f"[{'SUCCESS' if result else 'ERROR'}] join_vip_server {username}: {'OK' if result else 'FAIL'}")
-            on_done(bool(result), result)
-        except Exception as exc:
-            print(f"[ERROR] join_vip_server {username}: {exc}")
-            result = unexpected_result(f"Joining VIP server for {username}", exc)
-            on_done(False, result)
-
-    threading.Thread(target=_worker, daemon=True, name=f"vip-{username}").start()
 
 
 def add_account(manager, cookie: str, on_done: Callable[[bool, str], None] = lambda *_: None) -> None:
@@ -1529,7 +1525,6 @@ def trigger_anti_afk() -> bool:
 
 def _afk_worker():
     global _afk_pass_active
-    user32 = ctypes.windll.user32
     next_wait_seconds = max(60, _afk_interval * 60)
 
     while not _afk_stop_event.is_set(): # main loop
@@ -1711,6 +1706,9 @@ _mr_h64_stop_event: threading.Event | None = None
 _mr_h64_session_id = 0
 _mr_h64_worker_threads: set[threading.Thread] = set()
 _mr_h64_worker_lock = threading.Lock()
+# Guards _mr_handle["file_locks"]: a list of held locks, [] while the Account Creator has let
+# them go, None once Multi Roblox is turned off (then nothing may take them again).
+_mr_file_locks_lock = threading.Lock()
 # Current clients create an event named exactly ROBLOX_singletonEvent and signal it to make
 # the running client quit; a mutex holding that name first makes their CreateEvent fail.
 # ROBLOX_singletonMutex is left alone: clients wait on it while one hands over to another
@@ -1908,11 +1906,6 @@ def _mr_h64_parse_handles(output: str) -> list[tuple[str, str]]:
     return handles
 
 
-def _mr_h64_parse_handle(output: str) -> str | None:
-    handles = _mr_h64_parse_handles(output)
-    return handles[0][0] if handles else None
-
-
 def _mr_h64_query_handles(
     handle_path: str,
     pid: int,
@@ -1935,14 +1928,6 @@ def _mr_h64_query_handles(
         return _mr_h64_parse_handles(output), result.returncode, output
     except Exception as e:
         return [], -1, str(e)
-
-
-def _mr_h64_query_handle(
-    handle_path: str,
-    pid: int,
-) -> tuple[str | None, int, str]:
-    handles, returncode, output = _mr_h64_query_handles(handle_path, pid)
-    return (handles[0][0] if handles else None), returncode, output
 
 
 def _mr_h64_process_state(identity: tuple[int, float]) -> bool | None:
@@ -2124,38 +2109,6 @@ def _mr_h64_process_worker(
     return _MR_H64_RETRY
 
 
-def _mr_h64_close_handles(
-    pids: list[int] | list[tuple[int, float]],
-    handle_path: str | None = None,
-    stop_event: threading.Event | None = None,
-) -> set[int]:
-    executable = handle_path or _mr_h64_path
-    if not executable:
-        return set()
-    closed_pids: set[int] = set()
-    for process_identity in pids:
-        if isinstance(process_identity, tuple):
-            pid = int(process_identity[0])
-            expected_create_time = float(process_identity[1])
-        else:
-            pid = int(process_identity)
-            expected_create_time = None
-        if expected_create_time is None:
-            process_snapshot = presence_mod.get_roblox_processes(force=True)
-            process_data = process_snapshot.get(pid)
-            if process_data is None:
-                continue
-            expected_create_time = process_data[0]
-        result = _mr_h64_process_worker(
-            (pid, expected_create_time),
-            executable,
-            stop_event,
-            existing_process=False,
-        )
-        if result == _MR_H64_CLOSED:
-            closed_pids.add(pid)
-    return closed_pids
-
 def _lock_shared_roblox_file(path: str) -> dict | None:
     if not os.path.exists(path):
         return None
@@ -2190,6 +2143,41 @@ def _unlock_shared_roblox_file(lock: dict) -> None:
         handle.close()
     except Exception:
         pass
+
+
+def _lock_shared_roblox_files() -> list[dict]:
+    """Locks the files every Roblox client shares: RobloxCookies.dat (the error 773 fix) and
+    appStorage.json (left writable, the last client to start rewrites which account the
+    others, and the Roblox app, think is signed in)."""
+    storage = os.path.join(os.getenv("LOCALAPPDATA", ""), "Roblox", "LocalStorage")
+    locks = [
+        _lock_shared_roblox_file(os.path.join(storage, name))
+        for name in ("RobloxCookies.dat", "appStorage.json")
+    ]
+    return [lock for lock in locks if lock]
+
+
+def suspend_shared_file_locks() -> bool:
+    """Lets go of Multi Roblox's locks on RobloxCookies.dat and appStorage.json (the mutexes
+    stay), so the Roblox app can sign an account in. True when something was let go: call
+    resume_shared_file_locks() afterwards."""
+    with _mr_file_locks_lock:
+        state = _mr_handle
+        if not state or state.get("mode") != "default" or not state.get("file_locks"):
+            return False
+        for lock in state["file_locks"]:
+            _unlock_shared_roblox_file(lock)
+        state["file_locks"] = []
+    print("[Multi Roblox] Shared Roblox files unlocked for the account creator.")
+    return True
+
+
+def resume_shared_file_locks() -> None:
+    """Takes the locks back, unless Multi Roblox was turned off in the meantime."""
+    with _mr_file_locks_lock:
+        state = _mr_handle
+        if state and state.get("mode") == "default" and state.get("file_locks") == []:
+            state["file_locks"] = _lock_shared_roblox_files()
 
 
 def enable_multi_roblox(method: str = "default") -> tuple[bool, str]:
@@ -2230,8 +2218,6 @@ def enable_multi_roblox(method: str = "default") -> tuple[bool, str]:
         _mr_handle = {
             "mode": "handle64",
             "mutex": None,
-            "file": None,
-            "cookie_lock": None,
             "session_id": session_id,
         }
         print("[Multi Roblox] Started (handle64 mode)")
@@ -2301,54 +2287,12 @@ def enable_multi_roblox(method: str = "default") -> tuple[bool, str]:
         print(f"[Multi Roblox] Mutex setup error: {e}")
         return False, f"MUTEX_CREATE_ERROR: {e}"
 
-    cookie_file = None
-    cookie_lock = None
-    cookies_path = os.path.join(
-        os.getenv("LOCALAPPDATA", ""),
-        r"Roblox\LocalStorage\RobloxCookies.dat"
-    )
-    if os.path.exists(cookies_path):
-        try:
-            cookie_file = open(cookies_path, "r+b")
-            lock_offset = 0
-            lock_length = max(1, os.path.getsize(cookies_path))
-            cookie_file.seek(lock_offset)
-            msvcrt.locking(cookie_file.fileno(), msvcrt.LK_NBLCK, lock_length)
-            cookie_lock = {
-                "file": cookie_file,
-                "acquired": True,
-                "offset": lock_offset,
-                "length": lock_length,
-            }
-            print("[Multi Roblox] Error 773 fix applied (cookie lock).")
-        except OSError as e:
-            error_code = getattr(e, "winerror", None) or getattr(e, "errno", None)
-            print(
-                "[Multi Roblox] Could not lock RobloxCookies.dat "
-                f"(error {error_code}: {e})."
-            )
-            if cookie_file:
-                try:
-                    cookie_file.close()
-                except Exception:
-                    pass
-                cookie_file = None
-    else:
-        print("[Multi Roblox] RobloxCookies.dat not found, 773 fix skipped.")
-
-    # Clients also share appStorage.json; left writable, the last one to start
-    # rewrites which account the others (and the Roblox app) think is signed in.
-    app_storage_lock = _lock_shared_roblox_file(
-        os.path.join(os.getenv("LOCALAPPDATA", ""), r"Roblox\LocalStorage\appStorage.json")
-    )
-
-    _mr_handle = {
-        "mode": "default",
-        "mutexes": mutexes,
-        "file": cookie_file,
-        "cookie_lock": cookie_lock,
-        "extra_locks": [app_storage_lock] if app_storage_lock else [],
-    }
+    with _mr_file_locks_lock:
+        _mr_handle = {
+            "mode": "default",
+            "mutexes": mutexes,
+            "file_locks": _lock_shared_roblox_files(),
+        }
     print("[Multi Roblox] Started (default mode)")
     return True, ""
 
@@ -2477,25 +2421,10 @@ def disable_multi_roblox():
 
     if _mr_handle:
         state = _mr_handle
-        cookie_lock = state.get("cookie_lock") or {}
-        f = state.get("file")
-        if f and cookie_lock.get("acquired"):
-            try:
-                f.seek(cookie_lock.get("offset", 0))
-                msvcrt.locking(
-                    f.fileno(),
-                    msvcrt.LK_UNLCK,
-                    cookie_lock.get("length", 1),
-                )
-            except Exception as e:
-                print(f"[Multi Roblox] Failed to unlock cookie file: {e}")
-        if f:
-            try:
-                f.close()
-            except Exception:
-                pass
-        for extra in state.get("extra_locks") or []:
-            _unlock_shared_roblox_file(extra)
+        with _mr_file_locks_lock:
+            for lock in state.get("file_locks") or []:
+                _unlock_shared_roblox_file(lock)
+            state["file_locks"] = None
 
         mutexes = list(state.get("mutexes") or [])
         if not mutexes and state.get("mutex"):

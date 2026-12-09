@@ -24,10 +24,13 @@ import shlex
 import threading
 import time
 import websockets
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 import features.auto_rejoin as _ar
 import features.presence as presence_mod
 from classes.roblox_api import RobloxAPI
+
+if TYPE_CHECKING:
+    from classes.account_manager import RobloxAccountManager
 
 
 class WebSocketServer:
@@ -58,7 +61,6 @@ class WebSocketServer:
         self._async_stop: asyncio.Event | None = None
         self.running = False
 
-
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
@@ -81,12 +83,6 @@ class WebSocketServer:
         self._thread = None
         self._loop = None
         self.running = False
-
-    def restart(self) -> None:
-        self.stop()
-        s = self._get_settings()
-        if s.get("websocket_enabled") and s.get("developer_mode"):
-            self.start()
 
     def _signal_async_stop(self) -> None:
         if self._async_stop is not None:

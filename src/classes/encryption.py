@@ -54,7 +54,6 @@ class HardwareEncryption:
     def __init__(self):
         self.machine_id = self._get_machine_id()
         self.key = self._derive_key_from_machine_id(self.machine_id)
-        self.decryption_key_source = "stable"
     
     def _get_machine_id(self):
         """Generate unique machine ID from hardware identifiers"""
@@ -246,7 +245,6 @@ class HardwareEncryption:
 
         try:
             result = _decrypt_with_key(self.key)
-            self.decryption_key_source = "stable"
             return result
         except Exception:
             pass
@@ -270,7 +268,6 @@ class HardwareEncryption:
                     self.machine_id, self.key = machine_id, key
                     _MACHINE_ID_CACHE["stable"] = machine_id
                     source = "stable"
-                self.decryption_key_source = source
                 return result
             except Exception:
                 pass

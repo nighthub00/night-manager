@@ -101,6 +101,26 @@ def _generate_signup_profile(options: dict | None = None) -> dict:
     }
 
 
+def is_valid_username(value: str) -> bool:
+    """Roblox's rule: 3-20 letters or numbers, at most one _ and not at either end."""
+    name = str(value or "")
+    return bool(
+        3 <= len(name) <= MAX_USERNAME_LENGTH
+        and re.fullmatch(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)?", name)
+    )
+
+
+def _generate_profiles(settings: dict, amount: int) -> list[dict]:
+    """One profile per account; a set username is tried first for the first account,
+    with generated names behind it in case Roblox refuses it."""
+    profiles = [_generate_signup_profile(settings) for _ in range(amount)]
+    username = str(settings.get("username", "") or "").strip()
+    if username and profiles:
+        rest = [name for name in profiles[0]["usernames"] if name.lower() != username.lower()]
+        profiles[0]["usernames"] = [username] + rest[:9]
+    return profiles
+
+
 def _build_signup_script(profile: dict) -> str:
     month = json.dumps(profile["month"])
     day = json.dumps(profile["day"])
@@ -463,11 +483,64 @@ def _build_signup_script(profile: dict) -> str:
     """
 
 
+def _summary(new_names: list[str], requested_amount: int) -> str:
+    name_preview = ", ".join(new_names[:10])
+    if len(new_names) > 10:
+        name_preview += f", and {len(new_names) - 10} more"
+    return f"Created {len(new_names)}/{requested_amount} account(s). " + name_preview
+
+
+def _create_in_app(
+    manager,
+    requested_amount: int,
+    settings: dict,
+    on_done: Callable[[bool, str], None],
+    on_progress: Callable[[dict], None] | None = None,
+) -> None:
+    """Roblox app mode: one account after another in the Roblox app (features/app_signup)."""
+    from features import account_actions, app_signup
+
+    def _worker():
+        try:
+            profiles = _generate_profiles(settings, requested_amount)
+            created, failures = app_signup.create_accounts(
+                manager,
+                profiles,
+                account_actions.load_ui_settings(),
+                log=lambda text: print(f"[Account Creator] {text}"),
+                progress=on_progress,
+            )
+            if created:
+                summary = _summary(created, requested_amount)
+                if failures:
+                    summary += f"\n\nStopped early: {failures[-1].message}"
+                on_done(True, summary)
+            elif failures and failures[-1].code == "APP_SIGNUP_STOPPED":
+                on_done(False, "Account creation was stopped. No accounts were created.")
+            elif failures:
+                on_done(
+                    False,
+                    f"{failures[-1].message}\n\nError code: {failures[-1].code}",
+                )
+            else:
+                on_done(False, "No accounts were created.")
+        except Exception as e:
+            print(f"[Account Creator] App signup failed: {e}")
+            on_done(False, str(e))
+
+    threading.Thread(
+        target=_worker,
+        daemon=True,
+        name="account-creator-app",
+    ).start()
+
+
 def create_accounts(
     manager,
     amount: int,
     options: dict | None = None,
     on_done: Callable[[bool, str], None] = lambda *_: None,
+    on_progress: Callable[[dict], None] | None = None,
 ) -> None:
     try:
         requested_amount = int(amount)
@@ -500,6 +573,20 @@ def create_accounts(
         return
     settings["password"] = custom_password
 
+    custom_username = str(settings.get("username", "") or "").strip()
+    if custom_username and not is_valid_username(custom_username):
+        on_done(
+            False,
+            "The username must be 3-20 letters or numbers, with at most one _ "
+            "that is not at the start or end.",
+        )
+        return
+    settings["username"] = custom_username
+
+    if settings.get("method") == "app":
+        _create_in_app(manager, requested_amount, settings, on_done, on_progress)
+        return
+
     browser_result = get_browser_result()
     if not browser_result:
         on_done(
@@ -510,10 +597,7 @@ def create_accounts(
     browser = browser_result.data.get("browser")
 
     def _worker():
-        profiles = [
-            _generate_signup_profile(settings)
-            for _ in range(requested_amount)
-        ]
+        profiles = _generate_profiles(settings, requested_amount)
         existing_before = set(manager.accounts.keys())
 
         try:
@@ -569,14 +653,7 @@ def create_accounts(
 
             new_names = sorted(set(manager.accounts.keys()) - existing_before)
             if new_names:
-                name_preview = ", ".join(new_names[:10])
-                if len(new_names) > 10:
-                    name_preview += f", and {len(new_names) - 10} more"
-                summary = (
-                    f"Created {len(new_names)}/{requested_amount} account(s). "
-                    + name_preview
-                )
-                on_done(True, summary)
+                on_done(True, _summary(new_names, requested_amount))
             else:
                 if failure_results:
                     first_failure = failure_results[0]

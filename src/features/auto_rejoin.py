@@ -103,16 +103,6 @@ def _identity_matches(
     return bool(current and abs(current[0] - create_time) <= 0.01)
 
 
-def _pid_alive(
-    pid: int,
-    create_time: float | None = None,
-) -> bool:
-    processes = _get_roblox_processes(force=True)
-    if create_time is None:
-        return pid in processes
-    return _identity_matches((pid, create_time), processes)
-
-
 def _terminate_process(
     identity: RobloxProcessIdentity,
     account: str,
@@ -223,12 +213,6 @@ def find_running_processes_for_user(
     return scan_pid_uid_map(wanted).get(normalized_user_id, set())
 
 
-def find_running_pid_for_user(manager, user_id: str) -> int | None:
-    identities = find_running_processes_for_user(manager, user_id)
-    if not identities:
-        return None
-    return max(identities, key=lambda item: item[1])[0]
-
 # How often a monitored client is looked at (its log, window and memory, via the tracker).
 _TICK_SECONDS = 2.0
 _DISCONNECT_GRACE_SECONDS = 30.0
@@ -287,11 +271,6 @@ def _breaker_backoff(account: str, settings: dict) -> float | None:
 def _breaker_note(account: str) -> None:
     with _BREAKER_LOCK:
         _RELAUNCHES.setdefault(account, []).append(time.time())
-
-
-def reset_breaker(account: str) -> None:
-    with _BREAKER_LOCK:
-        _RELAUNCHES.pop(account, None)
 
 
 _presence_lock = threading.Lock()

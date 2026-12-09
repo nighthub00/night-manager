@@ -284,7 +284,6 @@ class _DragDropFilter(QObject):
             self._float_av.setPixmap(scaled)
             self._float_av.setStyleSheet("background: transparent;")
 
-
     def _compute_drop_row(self, local_pos) -> int:
         count = self._list.count()
         if count == 0:
@@ -397,6 +396,7 @@ class _ActionComboBox(QComboBox):
 class _Bridge(QObject):
     account_added = Signal(object) # OperationResult from add-account worker
     account_creator_done = Signal(bool, str) # (success, summary) from account creator
+    account_creator_progress = Signal(object) # progress event dict from the Roblox app creator
     game_name_ready = Signal(str) # display text for current-place label
     launch_done = Signal(object) # OperationResult from any join/launch worker
     avatar_ready = Signal(str, object) # (username, image_bytes) from avatar worker
@@ -456,17 +456,17 @@ PAPER_PRESSED = "#D6CCB5"
 INK = "#0B0C0F"  # text and icons on paper
 FG_ACCENT = "#4F7FE0"
 ACCENT_HOVER = "#6A93E8"
-ACCENT_PRESSED = "#3E68C2"
 ACCENT_SOFT = "#18213A"
 ACCENT_TEXT = "#93B2EE"
 DANGER = "#E2665C"
 DANGER_SOFT = "#2A1716"
 SUCCESS = "#73C192"
-SUCCESS_SOFT = "#13241B"
 WARN = "#E0A64E"
 DISPLAY_FONT = "'Segoe UI Variable Display', 'Segoe UI'"
 
 NIGHTHUB_DISCORD = "https://discord.gg/nighthubqx"
+NIGHTHUB_SITE = "https://web.nightshub.app"
+NIGHTHUB_LOADER = 'loadstring(game:HttpGet("https://keys.nightshub.app/raw-loader"))()'
 UPSTREAM_REPOSITORY = "https://github.com/evanovar/RobloxAccountManager"
 ROALT_REPOSITORY = "https://github.com/inspectsoftware/RoALT"
 # The Automation hub: one sidebar tab, these pages as its sub-tabs (stack index, label).
@@ -564,15 +564,6 @@ def _form_row(title: str, hint: str = "", *controls, stretch_control: bool = Fal
     lay.addLayout(right, 1 if stretch_control else 0)
     lay.setAlignment(right, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
     return row
-
-
-def _form_section(title: str) -> QLabel:
-    label = QLabel(title.upper())
-    label.setStyleSheet(
-        f"color: {FAINT}; font-size: 10px; font-weight: 600; letter-spacing: 1px;"
-        f" padding-top: 14px; background: transparent;"
-    )
-    return label
 
 
 def _svg_pixmap(name: str, color: str, size: int = 16, stroke: float = 2.0) -> QPixmap:
@@ -2184,7 +2175,7 @@ class _DetachablePageHost(QWidget):
         root.addWidget(self._content, 1)
 
         self._placeholder = QFrame()
-        self._placeholder.setStyleSheet(f"background: transparent; border: 0;")
+        self._placeholder.setStyleSheet("background: transparent; border: 0;")
         placeholder_layout = QVBoxLayout(self._placeholder)
         placeholder_layout.setContentsMargins(24, 24, 24, 24)
         placeholder_layout.setSpacing(10)
@@ -2319,13 +2310,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._chromium_status_result = None
         self._roblox_settings_records: dict[str, dict] = {}
         self._roblox_settings_pending: dict[str, str] = {}
-        self._roblox_settings_file_hash = ""
         self._roblox_settings_editor_active = False
         self._roblox_settings_loading = False
         self._roblox_settings_applying = False
         self._roblox_settings_show_load_error = False
         self._roblox_settings_config: dict[str, object] = {}
-        self._roblox_settings_pending_config: dict[str, object] = {}
         self._roblox_settings_auto_applying = False
         self._roblox_settings_startup_reload = True
         self._tray_icon: QSystemTrayIcon | None = None
@@ -3972,7 +3961,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._afk_debug_btn.clicked.connect(self._on_afk_debug_trigger)
         hdr.addWidget(self._afk_debug_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         self._afk_enabled_chk = QCheckBox("Enabled")
-        self._afk_enabled_chk.setStyleSheet(f"QCheckBox {{ font-weight: 600; }}")
+        self._afk_enabled_chk.setStyleSheet("QCheckBox { font-weight: 600; }")
         self._afk_enabled_chk.stateChanged.connect(self._on_afk_enabled_changed)
         hdr.addWidget(self._afk_enabled_chk, 0, Qt.AlignmentFlag.AlignVCenter)
         lay.addLayout(hdr)
@@ -5286,7 +5275,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._roblox_settings_config = roblox_settings_mod.get_customization_config(
             settings=S
         )
-        self._roblox_settings_pending_config = dict(self._roblox_settings_config)
 
         _roblox_settings_desc = QLabel(
             "Close Roblox before applying changes so it does not overwrite them."
@@ -6194,7 +6182,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if not result:
             self._roblox_settings_records.clear()
             self._roblox_settings_pending.clear()
-            self._roblox_settings_file_hash = ""
             self._roblox_settings_tree.clear()
             self._roblox_settings_selected_label.setText("None")
             self._roblox_settings_type_label.setText("None")
@@ -6207,7 +6194,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             return
 
         data = result.data or {}
-        self._roblox_settings_file_hash = str(data.get("file_hash", ""))
         self._roblox_settings_records = {
             str(record["key"]): dict(record)
             for record in data.get("settings", [])
@@ -6217,7 +6203,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             settings=actions.load_ui_settings(),
             records=self._roblox_settings_records,
         )
-        self._roblox_settings_pending_config = dict(self._roblox_settings_config)
         self._populate_roblox_settings_tree()
         self._roblox_settings_auto_apply_chk.blockSignals(True)
         self._roblox_settings_auto_apply_chk.setEnabled(True)
@@ -6359,7 +6344,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._roblox_settings_config = roblox_settings_mod.get_customization_config(
             records=self._roblox_settings_records
         )
-        self._roblox_settings_pending_config = dict(self._roblox_settings_config)
         self._refresh_roblox_setting_row(key)
         self._update_roblox_settings_apply_state()
         self._on_roblox_setting_selected()
@@ -6394,7 +6378,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             and not self._roblox_settings_applying
         )
 
-
     def _reload_roblox_settings(self):
         self._load_roblox_settings(
             show_error=True,
@@ -6424,7 +6407,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._show_operation_error(result)
             return
         data = result.data or {}
-        self._roblox_settings_file_hash = str(data.get("file_hash", ""))
         self._roblox_settings_records = {
             str(record["key"]): dict(record)
             for record in data.get("settings", [])
@@ -6433,7 +6415,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._roblox_settings_config = roblox_settings_mod.get_customization_config(
             records=self._roblox_settings_records
         )
-        self._roblox_settings_pending_config = dict(self._roblox_settings_config)
         self._populate_roblox_settings_tree()
         self._roblox_settings_auto_apply_chk.blockSignals(True)
         self._roblox_settings_auto_apply_chk.setChecked(
@@ -6453,9 +6434,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             return
         self._roblox_settings_config = roblox_settings_mod.get_customization_config(
             records=self._roblox_settings_records
-        )
-        self._roblox_settings_pending_config = dict(
-            self._roblox_settings_config
         )
 
     def _start_roblox_auto_apply(self):
@@ -6479,16 +6457,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if 4 not in self._built_pages:
             return
         data = result.data or {}
-        self._roblox_settings_file_hash = str(data.get("file_hash", ""))
         self._roblox_settings_records = {
             str(record["key"]): dict(record)
             for record in data.get("settings", [])
         }
         self._roblox_settings_config = roblox_settings_mod.get_customization_config(
             records=self._roblox_settings_records
-        )
-        self._roblox_settings_pending_config = dict(
-            self._roblox_settings_config
         )
         self._populate_roblox_settings_tree()
         self._roblox_settings_auto_apply_chk.blockSignals(True)
@@ -8443,28 +8417,49 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         join_row.addWidget(self._join_arrow)
         lay.addLayout(join_row)
 
+        # One 22 px row: the label, then Clear and the Discord icon on a shared centre line.
         recent_header = QHBoxLayout()
         recent_header.setContentsMargins(0, 0, 0, 0)
-        recent_header.setSpacing(0)
+        recent_header.setSpacing(6)
 
         lay.addSpacing(6)
         recent_lbl = QLabel("Recent games")
         recent_lbl.setObjectName("fieldLabel")
-        recent_header.addWidget(recent_lbl)
+        recent_lbl.setFixedHeight(22)
+        recent_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        recent_header.addWidget(recent_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         recent_header.addStretch(1)
+
+        self._recent_clear_btn = QPushButton("Clear")
+        self._recent_clear_btn.setObjectName("recentClearBtn")
+        self._recent_clear_btn.setFlat(True)
+        self._recent_clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._recent_clear_btn.setToolTip(
+            "Clear all recent games\nRight-click a game to remove only that one"
+        )
+        self._recent_clear_btn.setStyleSheet(
+            f"QPushButton#recentClearBtn {{ background: transparent; border: 0; border-radius: 6px;"
+            f" padding: 0 8px; min-height: 22px; max-height: 22px; color: {MUTED};"
+            f" font-size: 11px; font-weight: 600; }}"
+            f"QPushButton#recentClearBtn:hover {{ background: {HOVER}; color: {TEXT}; }}"
+        )
+        self._recent_clear_btn.setFixedHeight(22)
+        self._recent_clear_btn.clicked.connect(self._on_clear_recent_games)
+        recent_header.addWidget(self._recent_clear_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         _discord_path = os.path.join(get_data_dir(), "discordlogo.png")
         if not os.path.exists(_discord_path):
             _discord_path = get_resource_path("assets", "discordlogo.png")
         discord_btn = QPushButton()
         discord_btn.setObjectName("discordBtn")
-        discord_btn.setFixedSize(18, 18)
+        discord_btn.setFixedSize(22, 22)
         discord_btn.setToolTip("Join the NightHub Discord")
         discord_btn.setFlat(True)
         discord_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         discord_btn.setStyleSheet(
-            "QPushButton#discordBtn { background: transparent; border: 0; padding: 0; }"
-            "QPushButton#discordBtn:hover { background: transparent; }"
+            "QPushButton#discordBtn { background: transparent; border: 0; padding: 0;"
+            " border-radius: 6px; min-height: 22px; max-height: 22px; }"
+            f"QPushButton#discordBtn:hover {{ background: {HOVER}; }}"
         )
         if os.path.exists(_discord_path):
             _dpix = QPixmap(_discord_path).scaled(
@@ -8477,14 +8472,18 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         discord_btn.clicked.connect(
             lambda: webbrowser.open(NIGHTHUB_DISCORD)
         )
-        recent_header.addWidget(discord_btn)
+        recent_header.addWidget(discord_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         lay.addLayout(recent_header)
-
 
         self._recent_list = QListWidget()
         self._recent_list.setMinimumHeight(90)
         self._recent_list.itemDoubleClicked.connect(self._on_recent_game_double_click)
+        self._recent_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._recent_list.customContextMenuRequested.connect(self._on_recent_context_menu)
+        _remove_recent = QShortcut(QKeySequence(Qt.Key.Key_Delete), self._recent_list)
+        _remove_recent.setContext(Qt.ShortcutContext.WidgetShortcut)
+        _remove_recent.activated.connect(self._on_remove_recent_game)
 
         lay.addWidget(self._recent_list, 1)
 
@@ -8795,7 +8794,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._load_avatars_async()
         self._update_activity_rows()
 
-
     def _apply_account_search(self, *_):
         query = self._account_search.text().strip().casefold() if hasattr(self, "_account_search") else ""
         if hasattr(self, "_drag_filter"):
@@ -8984,6 +8982,62 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, {"place_id": pid, "private_server": private_server})
             self._recent_list.addItem(item)
+        self._recent_clear_btn.setVisible(self._recent_list.count() > 0)
+
+    def _on_recent_context_menu(self, pos):
+        item = self._recent_list.itemAt(pos)
+        if item is not None:
+            self._recent_list.setCurrentItem(item)
+        menu = QMenu(self)
+        act_use = menu.addAction("Use This Game") if item is not None else None
+        act_remove = menu.addAction("Remove from Recent") if item is not None else None
+        if item is not None:
+            menu.addSeparator()
+        act_clear = menu.addAction("Clear All Recent Games")
+        act_clear.setEnabled(self._recent_list.count() > 0)
+        chosen = menu.exec(self._recent_list.mapToGlobal(pos))
+        if chosen is None:
+            return
+        if act_use and chosen == act_use:
+            self._on_recent_game_double_click(item)
+        elif act_remove and chosen == act_remove:
+            self._on_remove_recent_game()
+        elif chosen == act_clear:
+            self._on_clear_recent_games()
+
+    def _on_remove_recent_game(self):
+        item = self._recent_list.currentItem()
+        if item is None:
+            return
+        data = item.data(Qt.ItemDataRole.UserRole) or {}
+        row = self._recent_list.row(item)
+        try:
+            actions.remove_recent_game(data.get("place_id", ""), data.get("private_server", ""))
+        except OSError as exc:
+            _show_error(self, "Recent Games", f"The recent game could not be removed.\n\n{exc}")
+            return
+        self._refresh_recent_games()
+        if self._recent_list.count():
+            self._recent_list.setCurrentRow(min(row, self._recent_list.count() - 1))
+
+    def _on_clear_recent_games(self):
+        if not self._recent_list.count():
+            return
+        reply = QMessageBox.question(
+            self,
+            "Clear Recent Games",
+            f"Remove all {self._recent_list.count()} recent games from the list?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            actions.clear_recent_games()
+        except OSError as exc:
+            _show_error(self, "Recent Games", f"Recent games could not be cleared.\n\n{exc}")
+            return
+        self._refresh_recent_games()
 
     def _on_recent_game_double_click(self, item: QListWidgetItem):
         data = item.data(Qt.ItemDataRole.UserRole) or {}
@@ -9179,6 +9233,18 @@ class AccountManagerUIQt(QMainWindow): # Main Window
     def _on_account_creator(self):
         dlg = _AccountCreatorDialog(self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
+            in_app = dlg.options.get("method") == "app"
+            if in_app:
+                from features import app_signup
+
+                if app_signup.is_running():
+                    _show_error(
+                        self, "Account Creator",
+                        "The Roblox app is already creating accounts. Wait for it to "
+                        "finish, or press Stop on its card.",
+                    )
+                    return
+                self._show_creator_overlay(dlg.amount)
             account_creator_mod.create_accounts(
                 self.manager,
                 dlg.amount,
@@ -9187,9 +9253,54 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                     lambda success, message:
                     self._bridge.account_creator_done.emit(success, message)
                 ),
+                on_progress=(
+                    (lambda event: self._bridge.account_creator_progress.emit(event))
+                    if in_app else None
+                ),
             )
 
+    def _show_creator_overlay(self, amount: int) -> None:
+        """The floating hands-off card for the Roblox app creator (utils/creator_overlay)."""
+        from utils.creator_overlay import CreatorOverlay, stage_text
+
+        overlay = getattr(self, "_creator_overlay", None)
+        if overlay is None:
+            overlay = CreatorOverlay()
+            overlay.stop_requested.connect(self._on_creator_overlay_stop)
+            self._bridge.account_creator_progress.connect(self._on_creator_progress)
+            self._creator_overlay = overlay
+        overlay.set_stage(*stage_text({"stage": "ready"}), f"Account 1 of {amount}")
+        overlay.popup()
+
+    def _on_creator_progress(self, event: dict) -> None:
+        from utils.creator_overlay import counter_text, stage_text
+
+        overlay = getattr(self, "_creator_overlay", None)
+        if overlay is None:
+            return
+        if overlay.stage == "stopping" and event.get("stage") != "done":
+            return
+        overlay.set_stage(*stage_text(event), counter_text(event))
+        overlay.popup()
+
+    def _on_creator_overlay_stop(self) -> None:
+        from features import app_signup
+        from utils.creator_overlay import stage_text
+
+        app_signup.cancel()
+        overlay = getattr(self, "_creator_overlay", None)
+        if overlay is not None:
+            overlay.set_stage(*stage_text({"stage": "stopping"}))
+
     def _on_account_creator_done(self, success: bool, message: str):
+        from features import app_signup
+
+        overlay = getattr(self, "_creator_overlay", None)
+        if (
+            overlay is not None and overlay.isVisible() and overlay.stage != "done"
+            and not app_signup.is_running()
+        ):
+            overlay.dismiss()     # ended before any app step (a setup error)
         if success:
             self._refresh_account_list()
             _show_info(self, "Account Creator", message)
@@ -11828,8 +11939,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if q:
             QTimer.singleShot(0, self._drain_console_queue)
 
-
     def _build_donations_panel(self) -> QFrame:
+        """About: Night Manager on top, then NightHub's other products (Nighthub, Midnight)."""
         panel = QFrame()
         panel.setObjectName("settingsPanel")
 
@@ -11838,51 +11949,55 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         outer.setSpacing(0)
         outer.addStretch(1)
 
-        card = QFrame()
-        card.setObjectName("card")
-        card.setMaximumWidth(460)
-        card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        column = QWidget()
+        column.setObjectName("aboutColumn")
+        column.setStyleSheet(".QWidget#aboutColumn { background: transparent; }")
+        column.setMaximumWidth(860)
+        col = QVBoxLayout(column)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(12)
 
-        card_lay = QVBoxLayout(card)
-        card_lay.setContentsMargins(36, 34, 36, 30)
-        card_lay.setSpacing(10)
+        # Night Manager
+        hero = QFrame()
+        hero.setObjectName("card")
+        hero_lay = QHBoxLayout(hero)
+        hero_lay.setContentsMargins(24, 20, 24, 20)
+        hero_lay.setSpacing(18)
 
         logo = QLabel()
-        logo.setPixmap(_brand_pixmap(96))
-        logo.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        card_lay.addWidget(logo)
-        card_lay.addSpacing(6)
+        logo.setPixmap(_brand_pixmap(72))
+        logo.setFixedSize(72, 72)
+        hero_lay.addWidget(logo, 0, Qt.AlignmentFlag.AlignVCenter)
 
+        text_col = QVBoxLayout()
+        text_col.setSpacing(3)
         name_lbl = QLabel("Night Manager")
-        name_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         name_lbl.setStyleSheet(
-            f"color: {TEXT}; font-family: {DISPLAY_FONT}; font-size: 24px; font-weight: 600;"
+            f"color: {TEXT}; font-family: {DISPLAY_FONT}; font-size: 22px; font-weight: 600;"
         )
-        card_lay.addWidget(name_lbl)
-
+        text_col.addWidget(name_lbl)
         ver_lbl = QLabel(f"Version {APP_VERSION}  \u00b7  by NightHub")
-        ver_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         ver_lbl.setStyleSheet(f"color: {FAINT}; font-size: 12px;")
-        card_lay.addWidget(ver_lbl)
-        card_lay.addSpacing(8)
-
+        text_col.addWidget(ver_lbl)
         desc_lbl = QLabel(
             "Manage, launch and keep your Roblox accounts running from one place."
         )
-        desc_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         desc_lbl.setWordWrap(True)
         desc_lbl.setStyleSheet(f"font-size: 12px; color: {MUTED};")
-        card_lay.addWidget(desc_lbl)
-        card_lay.addSpacing(8)
+        text_col.addSpacing(4)
+        text_col.addWidget(desc_lbl)
+        hero_lay.addLayout(text_col, 1)
 
+        action_col = QVBoxLayout()
+        action_col.setSpacing(4)
         discord_btn = QPushButton("  Join the NightHub Discord")
         discord_btn.setObjectName("primary")
         discord_btn.setIcon(_svg_icon("external", INK, size=14))
-        discord_btn.setMinimumHeight(38)
+        discord_btn.setMinimumHeight(36)
+        discord_btn.setMinimumWidth(210)
         discord_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         discord_btn.clicked.connect(lambda: webbrowser.open(NIGHTHUB_DISCORD))
-        card_lay.addWidget(discord_btn)
-        card_lay.addSpacing(2)
+        action_col.addWidget(discord_btn)
 
         licenses_btn = QPushButton("Licenses")
         licenses_btn.setObjectName("linkButton")
@@ -11894,16 +12009,168 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             f"QPushButton#linkButton:hover {{ color: {ACCENT_TEXT}; text-decoration: underline; }}"
         )
         licenses_btn.clicked.connect(self._show_licenses)
-        card_lay.addWidget(licenses_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        action_col.addWidget(licenses_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        hero_lay.addLayout(action_col)
+        col.addWidget(hero)
 
-        h = QHBoxLayout()
-        h.addStretch(1)
-        h.addWidget(card, 2)
-        h.addStretch(1)
-        outer.addLayout(h)
+        # More from NightHub
+        col.addSpacing(6)
+        section = QLabel("MORE FROM NIGHTHUB")
+        section.setStyleSheet(
+            f"color: {FAINT}; font-size: 10px; font-weight: 700; letter-spacing: 1.2px;"
+            f" padding-left: 2px;"
+        )
+        col.addWidget(section)
+
+        cards = QHBoxLayout()
+        cards.setSpacing(12)
+        cards.addWidget(self._about_product_card(
+            "nighthub_mark.png",
+            "Nighthub",
+            "Roblox script hub",
+            "One loader for every supported Roblox game. It recognises the game "
+            "you're in and loads its hub.",
+            (
+                "Free keys every night, earned in a minute",
+                "One key covers every supported game",
+                "Up to 10 Roblox accounts on each key",
+            ),
+            ("Get a Free Key", NIGHTHUB_SITE + "/#free"),
+            ("Copy Loader", None),
+        ), 1)
+        cards.addWidget(self._about_product_card(
+            "midnight_mark.png",
+            "Midnight",
+            "Android cloner",
+            "Run many Roblox accounts on one Android device, each in its own "
+            "instance, and watch them all from one screen.",
+            (
+                "Auto-rejoin when an account drops out",
+                "Live Grid, Wall, List or Focus view",
+                "Auto tapper and auto-execute per instance",
+            ),
+            ("Get Midnight", NIGHTHUB_SITE + "/#midnight"),
+            ("Buy a Key", NIGHTHUB_DISCORD),
+        ), 1)
+        col.addLayout(cards)
+
+        note = QLabel(
+            "Nighthub and Midnight use separate keys. Keys, help and updates are in the Discord."
+        )
+        note.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color: {FAINT}; font-size: 11px; padding-top: 2px;")
+        col.addWidget(note)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(column, 12)
+        row.addStretch(1)
+        outer.addLayout(row)
 
         outer.addStretch(1)
         return panel
+
+    def _about_product_card(
+        self,
+        mark_file: str,
+        title: str,
+        kind: str,
+        blurb: str,
+        points: tuple[str, ...],
+        primary: tuple[str, str],
+        secondary: tuple[str, str | None],
+    ) -> QFrame:
+        card = QFrame()
+        card.setObjectName("card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        mark = QLabel()
+        mark.setFixedSize(44, 44)
+        path = get_resource_path("assets", mark_file)
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                mark.setPixmap(_rounded_pixmap(f.read(), 44, 11))
+        head.addWidget(mark, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        names = QVBoxLayout()
+        names.setSpacing(2)
+        title_lbl = QLabel(title)
+        title_lbl.setStyleSheet(
+            f"color: {TEXT}; font-family: {DISPLAY_FONT}; font-size: 17px; font-weight: 600;"
+        )
+        names.addWidget(title_lbl)
+        kind_lbl = QLabel(kind.upper())
+        kind_lbl.setStyleSheet(
+            f"color: {ACCENT_TEXT}; font-size: 10px; font-weight: 700; letter-spacing: 0.8px;"
+        )
+        names.addWidget(kind_lbl)
+        head.addLayout(names, 1)
+        lay.addLayout(head)
+
+        blurb_lbl = QLabel(blurb)
+        blurb_lbl.setWordWrap(True)
+        blurb_lbl.setStyleSheet(f"color: {MUTED}; font-size: 12px;")
+        lay.addWidget(blurb_lbl)
+
+        for point in points:
+            line = QHBoxLayout()
+            line.setSpacing(8)
+            tick = QLabel()
+            tick.setPixmap(_svg_icon("check", FG_ACCENT, size=13).pixmap(13, 13))
+            tick.setFixedWidth(14)
+            line.addWidget(tick, 0, Qt.AlignmentFlag.AlignVCenter)
+            text = QLabel(point)
+            text.setStyleSheet(f"color: {TEXT}; font-size: 12px;")
+            line.addWidget(text, 1)
+            lay.addLayout(line)
+
+        lay.addStretch(1)
+        lay.addSpacing(4)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        main_btn = QPushButton("  " + primary[0])
+        main_btn.setObjectName("primary")
+        main_btn.setIcon(_svg_icon("external", INK, size=13))
+        main_btn.setMinimumHeight(34)
+        main_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        main_btn.setToolTip(primary[1])
+        main_btn.clicked.connect(lambda _=False, url=primary[1]: webbrowser.open(url))
+        buttons.addWidget(main_btn, 1)
+
+        other_btn = QPushButton("  " + secondary[0])
+        other_btn.setObjectName("ghost")
+        other_btn.setMinimumHeight(34)
+        other_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        if secondary[1] is None:
+            # Nighthub's loader line, ready to paste into an executor.
+            other_btn.setIcon(_svg_icon("copy", TEXT, size=13))
+            other_btn.setToolTip(NIGHTHUB_LOADER)
+
+            def _copy(_=False, button=other_btn, label=secondary[0]):
+                QApplication.clipboard().setText(NIGHTHUB_LOADER)
+                button.setText("  Copied")
+                button.setIcon(_svg_icon("check", FG_ACCENT, size=13))
+
+                def _reset():
+                    button.setText("  " + label)
+                    button.setIcon(_svg_icon("copy", TEXT, size=13))
+
+                QTimer.singleShot(1600, _reset)
+
+            other_btn.clicked.connect(_copy)
+        else:
+            other_btn.setIcon(_svg_icon("external", TEXT, size=13))
+            other_btn.setToolTip(secondary[1])
+            other_btn.clicked.connect(lambda _=False, url=secondary[1]: webbrowser.open(url))
+        buttons.addWidget(other_btn, 1)
+        lay.addLayout(buttons)
+        return card
 
     def _show_licenses(self) -> None:
         """The notices GPL-3.0 (section 5(d)) and RoALT's MIT licence ask the app to show."""
@@ -12034,7 +12301,7 @@ class _AccountCreatorDialog(QDialog):
         self.amount = 1
         self.options: dict = {}
         self.setWindowTitle("Account Creator")
-        self.setFixedSize(540, 320)
+        self.setFixedSize(540, 380)
         self.setStyleSheet(_DLG_STYLE + f"""
             QTabWidget::pane {{
                 background: {PANEL};
@@ -12103,6 +12370,31 @@ class _AccountCreatorDialog(QDialog):
         self._amount_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         amount_row.addWidget(self._amount_spin)
         basic_lay.addLayout(amount_row)
+
+        method_row = QHBoxLayout()
+        method_label = QLabel("Create With")
+        method_label.setToolTip(
+            "Browser: up to 5 signup pages at once.\n"
+            "Roblox app: the Roblox app's own signup, one account at a time.\n"
+            "Keep the app window in front while it types."
+        )
+        method_row.addWidget(method_label)
+        method_row.addStretch(1)
+        self._method_combo = QComboBox()
+        self._method_combo.addItem("Browser", "browser")
+        self._method_combo.addItem("Roblox app", "app")
+        saved_method = actions.get_ui_setting("account_creator_method", "browser")
+        self._method_combo.setCurrentIndex(max(0, self._method_combo.findData(saved_method)))
+        self._method_combo.setFixedWidth(130)
+        method_row.addWidget(self._method_combo)
+        basic_lay.addLayout(method_row)
+
+        self._method_note = QLabel()
+        self._method_note.setWordWrap(True)
+        self._method_note.setStyleSheet(f"color: {MUTED}; font-size: 10px;")
+        basic_lay.addWidget(self._method_note)
+        self._method_combo.currentIndexChanged.connect(self._update_method_note)
+        self._update_method_note()
         basic_lay.addStretch(1)
         tabs.addTab(basic_page, "Basic")
 
@@ -12140,6 +12432,20 @@ class _AccountCreatorDialog(QDialog):
         prefix_row.addWidget(self._username_prefix_edit, 1)
         advanced_lay.addLayout(prefix_row)
 
+        username_row = QHBoxLayout()
+        username_label = QLabel("Set Username")
+        username_label.setFixedWidth(105)
+        username_row.addWidget(username_label)
+        self._creator_username_edit = QLineEdit()
+        self._creator_username_edit.setPlaceholderText(
+            "Optional, first account only"
+        )
+        self._creator_username_edit.setMaxLength(
+            account_creator_mod.MAX_USERNAME_LENGTH
+        )
+        username_row.addWidget(self._creator_username_edit, 1)
+        advanced_lay.addLayout(username_row)
+
         password_row = QHBoxLayout()
         password_label = QLabel("Set Password")
         password_label.setFixedWidth(105)
@@ -12171,6 +12477,16 @@ class _AccountCreatorDialog(QDialog):
         btn_row.addWidget(cancel_btn)
         lay.addLayout(btn_row)
 
+    def _update_method_note(self, *_):
+        if self._method_combo.currentData() == "app":
+            self._method_note.setText(
+                "Opens the Roblox app signed out and fills in its signup form, one "
+                "account at a time. Don't use the mouse or keyboard while it types. "
+                "Your own Roblox app sign-in is put back afterwards."
+            )
+        else:
+            self._method_note.setText("Opens signup pages in your browser, up to 5 at once.")
+
     def _accept(self):
         enable_custom_prefix = self._enable_prefix_chk.isChecked()
         prefix = self._username_prefix_edit.text().strip()
@@ -12196,11 +12512,25 @@ class _AccountCreatorDialog(QDialog):
             )
             return
 
+        username = self._creator_username_edit.text().strip()
+        if username and not account_creator_mod.is_valid_username(username):
+            _show_error(
+                self,
+                "Invalid Username",
+                "Roblox usernames are 3-20 letters or numbers, with at most one _ "
+                "that is not at the start or end. - and spaces are not allowed.",
+            )
+            return
+
         self.amount = self._amount_spin.value()
+        method = self._method_combo.currentData() or "browser"
+        actions.save_ui_setting("account_creator_method", method)
         self.options = {
             "enable_custom_prefix": enable_custom_prefix,
             "prefix": prefix,
             "password": password,
+            "username": username,
+            "method": method,
         }
         self.accept()
 

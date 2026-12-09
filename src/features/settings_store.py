@@ -134,9 +134,3 @@ def replace(settings: dict) -> bool:
         return True
 
 
-def invalidate() -> None:
-    global _LOADED
-    global _LAST_STAT_CHECK
-    with _LOCK:
-        _LOADED = False
-        _LAST_STAT_CHECK = 0.0

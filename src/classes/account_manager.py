@@ -576,10 +576,6 @@ class RobloxAccountManager:
                 detail=f"{type(exc).__name__}: {exc}",
             )
 
-    def setup_chrome_driver(self, browser_path=None):
-        # Preserve the old method for external callers while using the browser factory.
-        return self.setup_browser_driver(browser_path=browser_path)
-    
     def wait_for_login(self, driver, timeout=300):
         from selenium.common.exceptions import WebDriverException
         print("Please log into your Roblox account")
@@ -743,7 +739,6 @@ class RobloxAccountManager:
             pass
         return False
 
-    
     def extract_user_info(self, driver):
         # Extract the username, cookie, user ID, password, and avatar URL.
         try:

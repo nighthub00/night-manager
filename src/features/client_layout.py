@@ -170,7 +170,6 @@ class LayoutEngine:
         self._settle_until = 0.0
         self._paused_until = 0.0
         self._worker: threading.Thread | None = None
-        self.last_moves = 0
 
     def pause(self, seconds: float) -> None:
         self._paused_until = max(self._paused_until, time.monotonic() + seconds)
@@ -225,7 +224,6 @@ class LayoutEngine:
         if self._worker is not None and self._worker.is_alive():
             return 0
         moves = self.pending(clients, settings, force)
-        self.last_moves = len(moves)
         if moves:
             self._worker = threading.Thread(
                 target=self._apply, args=(moves,), daemon=True, name="client-layout"

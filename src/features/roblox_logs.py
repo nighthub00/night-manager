@@ -133,15 +133,6 @@ def pids_using_file(path: str) -> set[int]:
         _kernel32.CloseHandle(handle)
 
 
-def logs_by_pid(since: float | None = None) -> dict[int, str]:
-    """Each running client's own Player log, from the log side (newest log wins per PID)."""
-    owners: dict[int, str] = {}
-    for path, _ in player_logs(since):
-        for pid in pids_using_file(path):
-            owners.setdefault(pid, path)
-    return owners
-
-
 # What a log says
 
 @dataclass
@@ -269,7 +260,6 @@ class LogTail:
         self.facts = LogFacts()
         self.disconnected_since: float | None = None
         self.teleporting_since: float | None = None
-        self.last_growth = time.monotonic()
 
     def read_new(self) -> LogFacts:
         try:
@@ -290,7 +280,6 @@ class LogTail:
             for raw in data[:end].split(b"\n"):
                 parse_line(raw.decode("utf-8", "replace"), self.facts)
             self.offset += end + 1
-            self.last_growth = time.monotonic()
         now = time.monotonic()
         if self.facts.disconnected and not self.facts.teleporting:
             if self.disconnected_since is None:

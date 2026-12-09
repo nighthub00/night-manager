@@ -203,10 +203,6 @@ class ClientTracker:
         with self._lock:
             return self._clients.get(key)
 
-    def for_user(self, user_id: str) -> list[TrackedClient]:
-        with self._lock:
-            return [c for c in self._clients.values() if c.user_id == str(user_id)]
-
     def snapshots(self) -> list[dict]:
         with self._lock:
             return [c.snapshot() for c in sorted(self._clients.values(), key=lambda c: c.create_time)]
