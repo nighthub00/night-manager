@@ -166,14 +166,17 @@ class HomePage(QWidget):
     pane_changed = Signal(str)
 
     def __init__(self, *, colors: dict, actions: dict[str, Callable], accounts: QWidget,
-                 panes: list[tuple[str, str, QWidget]], parent=None):
+                 panes: list[tuple[str, str, QWidget]], open_pane: Callable[[str], None] | None = None,
+                 parent=None):
         """`accounts`: the account list card. `panes`: (key, label, widget) for the dock, in
         order; two keys may share a widget (Discover and Servers do). A Live pane is added
         last. `actions`: accounts(), clients(), rejoin(), performance(), tile(), minimize(),
-        restore(), stop_all(), focus_client(key), activity(), split_changed(sizes)."""
+        restore(), stop_all(), focus_client(key), activity(), split_changed(sizes).
+        `open_pane(key)`: what Ctrl+1..4 call, so they open Home from any page."""
         super().__init__(parent)
         self.colors = colors
         self.actions = actions
+        self._open_pane = open_pane or self.show_pane
         c = colors
 
         lay = QVBoxLayout(self)
@@ -266,7 +269,7 @@ class HomePage(QWidget):
             self._pane_btns[key] = button
             shortcut = QShortcut(QKeySequence(f"Ctrl+{number}"), self)
             shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            shortcut.activated.connect(lambda k=key: self.show_pane(k))
+            shortcut.activated.connect(lambda k=key: self._open_pane(k))
         tabs_lay.addStretch(1)
         lay.addWidget(tabs)
         lay.addWidget(self.stack, 1)

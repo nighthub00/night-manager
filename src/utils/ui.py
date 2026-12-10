@@ -1768,6 +1768,8 @@ class _ClientCard(QFrame):
         self._hovered = False
         self._placeholder = None      # (reason, size, avatar key) last drawn
         self._avatar_big: QPixmap | None = None
+        self._avatar_key = None
+        self._state_color = ""
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 10)
         lay.setSpacing(6)
@@ -1924,7 +1926,8 @@ class _ClientCard(QFrame):
         self.name_lbl.setText(name if show["account"] else f"PID {snapshot.get('pid')}")
         self.name_lbl.setToolTip(name)
         has_avatar = show["avatar"] and avatar is not None and not avatar.isNull()
-        if has_avatar:
+        if has_avatar and avatar.cacheKey() != self._avatar_key:
+            self._avatar_key = avatar.cacheKey()
             self.avatar_lbl.setPixmap(avatar)
         self.avatar_lbl.setVisible(has_avatar)
         self._avatar_big = avatar_big if show["avatar"] else None
@@ -1933,7 +1936,9 @@ class _ClientCard(QFrame):
         state = "not responding" if hung else snapshot.get("state", "")
         color = DANGER if hung else self._STATE_COLORS.get(snapshot.get("state", ""), MUTED)
         self.state_lbl.setText(f"● {state}" if state else "")
-        self.state_lbl.setStyleSheet(f"color: {color}; font-size: 11px;")
+        if color != self._state_color:
+            self._state_color = color
+            self.state_lbl.setStyleSheet(f"color: {color}; font-size: 11px;")
         reason = snapshot.get("reason_plain") or snapshot.get("reason") or ""
         self.state_lbl.setToolTip(reason)
         self._restyle(tone="bad" if client_view_mod.is_trouble(snapshot) else "")
@@ -1973,7 +1978,8 @@ class _ClientCard(QFrame):
 
     def set_placeholder(self, reason: str) -> None:
         """What the preview shows without a live picture: the avatar and why."""
-        key = (reason, self.preview.width(), id(self._avatar_big))
+        big = self._avatar_big
+        key = (reason, self.preview.width(), big.cacheKey() if big is not None else 0)
         if key == self._placeholder:
             return
         self._placeholder = key
@@ -2695,7 +2701,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._account_avatar_containers: dict[str, QWidget] = {}
         self._account_name_labels: dict[str, QLabel] = {}
         self._account_live_labels: dict[str, QLabel] = {}
-        self._home_avatar_cache: dict[tuple[str, int], QPixmap] = {}
+        self._avatar_cache: dict[tuple[str, int], QPixmap] = {}
         self._account_rows: dict[str, QWidget] = {}
         self._placeholder_pixmaps: dict[int, QPixmap] = {}
 
@@ -8260,6 +8266,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             lambda: actions.save_ui_setting("home_split", self._home_page.splitter.sizes()))
         self._home_page = HomePage(
             colors=colors,
+            open_pane=lambda key: self._show_home_pane(key),
             accounts=accounts_card,
             panes=[("play", "Play", play), ("discover", "Discover", games), ("servers", "Servers", games)],
             actions={
@@ -8336,7 +8343,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             activity_labels=dict(activity_log_mod.KINDS),
             countdown=self._countdown_text(),
             streamer=bool(actions.get_ui_setting("streamer_mode", False)),
-            avatar_for=self._home_avatar,
+            avatar_for=self._avatar_pixmap,
         )
 
     def _home_tick(self) -> None:
@@ -8381,17 +8388,20 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 label.setStyleSheet(f"color: {color}; font-size: 11px;")
                 label.setVisible(bool(text))
 
-    def _home_avatar(self, username: str, size: int = 28):
-        cached = self._home_avatar_cache.get((username, size))
+    def _avatar_pixmap(self, username: str, size: int = 28):
+        cached = self._avatar_cache.get((username, size))
         if cached is not None:
             return cached
         data = self.manager.accounts.get(username)
         user_id = str(data.get("user_id") or "") if isinstance(data, dict) else ""
         raw = avatars.load_cached_bytes(user_id) if user_id and user_id != "0" else None
         if not raw:
-            return self._make_placeholder_pixmap(size)
+            placeholder = self._avatar_cache.get(("", size))
+            if placeholder is None:
+                placeholder = self._avatar_cache[("", size)] = self._make_placeholder_pixmap(size)
+            return placeholder
         pix = self._make_circular_pixmap(raw, size)
-        self._home_avatar_cache[(username, size)] = pix
+        self._avatar_cache[(username, size)] = pix
         return pix
 
     # Games: Discover and Servers share the selected game and the Join with list
@@ -8597,14 +8607,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._on_streamer_mode()
 
     def _select_account(self, username: str) -> None:
-        self._show_page(0)
-        for row in range(self._account_list.count()):
-            item = self._account_list.item(row)
-            if item.data(Qt.ItemDataRole.UserRole) == username:
-                self._account_list.clearSelection()
-                item.setSelected(True)
-                self._account_list.scrollToItem(item)
-                return
+        self._select_accounts([username])
 
     def _on_paste_anywhere(self, quiet: bool = True) -> None:
         """Ctrl+V outside a text box: a Roblox link on the clipboard goes into the Play box."""
@@ -9173,7 +9176,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         def _work():
             result = sessions_mod.security_checkup(cookie, user_id)
-            QTimer.singleShot(0, self, lambda: self._show_checkup(username, result))
+            self._bridge.ui_call.emit(lambda: self._show_checkup(username, result))
 
         threading.Thread(target=_work, daemon=True, name="SecurityCheckup").start()
 
@@ -9215,7 +9218,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         def _work():
             result = sessions_mod.sign_out_other_sessions(self.manager, username)
-            QTimer.singleShot(0, self, lambda: (
+            self._bridge.ui_call.emit(lambda: (
                 _show_info(self, "Other Sessions Signed Out", result.message) if result
                 else _show_error(self, result.title or "Not Signed Out", result.message)
             ))
@@ -11297,10 +11300,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             if renewed:
                 body += f"  ·  {len(renewed)} signed in again"
         streamer = bool(actions.get_ui_setting("streamer_mode", False))
-        card.show_for(title, body, None if streamer else self._home_avatar(names[0], 40), note=len(names) == 1)
+        card.show_for(title, body, None if streamer else self._avatar_pixmap(names[0], 40), note=len(names) == 1)
         if not streamer and len(names) == 1:
             # A new account's picture arrives a moment later.
-            QTimer.singleShot(2500, lambda n=names[0]: card.set_avatar(self._home_avatar(n, 40))
+            QTimer.singleShot(2500, lambda n=names[0]: card.set_avatar(self._avatar_pixmap(n, 40))
                               if card.isVisible() else None)
 
     def _select_accounts(self, names: list[str]) -> None:
@@ -11643,8 +11646,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 self._game_names.get(str(snapshot.get("place_id") or ""), ""),
                 client_limits_mod.applied_of(key),
                 view,
-                avatar=self._home_avatar(username, 22) if username and not streamer else None,
-                avatar_big=self._home_avatar(username, 48) if username and not streamer else None,
+                avatar=self._avatar_pixmap(username, 22) if username and not streamer else None,
+                avatar_big=self._avatar_pixmap(username, 48) if username and not streamer else None,
                 rejoins=rejoins.get(username, 0),
             )
         count = len(clients)

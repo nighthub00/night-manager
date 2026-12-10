@@ -40,16 +40,29 @@ _DATA_DIR = get_data_dir()
 _RECENT_GAMES_FILE = os.path.join(_DATA_DIR, "recent_games.json")
 
 # Recent games
+_recent_games_cache: tuple[int, list[dict]] | None = None   # (mtime_ns, games)
+
+
 def load_recent_games() -> list[dict]:
+    """Read again only when the file changed: Home asks every couple of seconds."""
+    global _recent_games_cache
     try:
-        if os.path.exists(_RECENT_GAMES_FILE):
-            with open(_RECENT_GAMES_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list):
-                return data
+        mtime = os.stat(_RECENT_GAMES_FILE).st_mtime_ns
+    except OSError:
+        return []
+    cached = _recent_games_cache
+    if cached is not None and cached[0] == mtime:
+        return [dict(game) for game in cached[1]]
+    try:
+        with open(_RECENT_GAMES_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
     except Exception:
-        pass
-    return []
+        return []
+    if not isinstance(data, list):
+        return []
+    games = [game for game in data if isinstance(game, dict)]
+    _recent_games_cache = (mtime, games)
+    return [dict(game) for game in games]
 
 
 def save_recent_game(place_id: str, name: str, private_server: str = "") -> None:
