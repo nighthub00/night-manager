@@ -6647,6 +6647,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             "clean_roblox_logs", "Clean old Roblox logs every hour",
             "Deletes Roblox logs over a day old or over 50 MB, never a running client's.",
         ))
+        f.addWidget(_chk(
+            "close_roblox_tray_apps", "Close Roblox's tray app when a client closes",
+            "Roblox leaves a tray app (about 150 MB) behind each closed client. "
+            "Never closes a game client.",
+            default=True,
+        ))
         f.addStretch(1)
 
         # Everything a setting is called, for the search box and Ctrl+K.
@@ -11516,6 +11522,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
     def _start_client_features(self) -> None:
         self._game_names: dict[str, str] = {}
         self._game_name_pending: set[str] = set()
+        self._game_name_failed: dict[str, float] = {}
         self._latest_clients: list[dict] = []
         self._client_cards: dict[tuple, _ClientCard] = {}
         self._micro_placements: dict[int, object] = {}
@@ -11579,6 +11586,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                     print(f"[INFO] Cleaned {files} old Roblox log(s), {freed / 1048576:.0f} MB")
 
             threading.Thread(target=_clean, daemon=True, name="RobloxLogCleaner").start()
+        if settings.get("close_roblox_tray_apps", True):
+            threading.Thread(target=presence_mod.close_tray_apps, daemon=True,
+                             name="RobloxTrayCleaner").start()
         if now - self._last_roblox_check >= 3600:
             self._last_roblox_check = now
             self._start_roblox_update_check()
@@ -11600,16 +11610,26 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._on_client_count(len(clients))   # the sidebar's RUNNING count
         self._update_account_live()
         self._taskbar_tick(clients)
+        now = time.time()
         for client in clients:
             place = str(client.get("place_id") or "")
-            if place and place not in self._game_names and place not in self._game_name_pending:
+            if (place and place not in self._game_names and place not in self._game_name_pending
+                    and now - self._game_name_failed.get(place, 0.0) >= 300):
                 self._game_name_pending.add(place)
 
                 def _named(name, place=place):
-                    self._game_names[place] = name or ""
+                    # On the UI thread: the card code reads these dicts there.
                     self._game_name_pending.discard(place)
+                    if name:
+                        self._game_names[place] = name
+                        self._game_name_failed.pop(place, None)
+                    else:
+                        # Offline or rate limited: ask again in 5 minutes, not every tick.
+                        self._game_name_failed[place] = time.time()
 
-                actions.fetch_game_name_async(place, _named)
+                actions.fetch_game_name_async(
+                    place, lambda name, done=_named: self._bridge.ui_call.emit(lambda: done(name)),
+                )
         if actions.get_ui_setting("discord_rpc_enabled", False):
             self._update_discord_presence(clients)
         self._layout_tick()

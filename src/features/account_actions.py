@@ -2265,7 +2265,11 @@ def enable_multi_roblox(method: str = "default") -> tuple[bool, str]:
         print("[Multi Roblox] Started (handle64 mode)")
         return True, ""
 
-    if is_roblox_running():
+    # A Roblox tray app left by a closed client may own the singleton: it is no game,
+    # so it goes first when that cleanup is on, and otherwise counts as running.
+    if get_ui_setting("close_roblox_tray_apps", True):
+        presence_mod.close_tray_apps(min_age=0.0)
+    if is_roblox_running() or presence_mod.tray_apps():
         print("[Multi Roblox] Roblox is already running, close it before enabling default mode.")
         return False, "ROBLOX_RUNNING"
 
@@ -2368,6 +2372,8 @@ def is_roblox_running() -> bool:
 
 def kill_roblox() -> OperationResult:
     try:
+        # Roblox's tray apps too: "every Roblox process", not only the game clients.
+        presence_mod.close_tray_apps(min_age=0.0)
         processes = presence_mod.get_roblox_processes(force=True)
         pids = sorted(processes)
         if not pids:

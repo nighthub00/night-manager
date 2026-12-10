@@ -153,6 +153,8 @@ class LogFacts:
     auth_failed: bool = False
     # Closed because another client took over the singleton.
     replaced: bool = False
+    # The app itself shut down (its window was closed), not dropped by a server or a crash.
+    exiting: bool = False
     joins: int = 0
     _signalled: bool = field(default=False, repr=False)
 
@@ -218,8 +220,11 @@ def parse_line(line: str, facts: LogFacts) -> None:
             facts.disconnected = False
             facts.left = False
             facts.auth_failed = False
+            facts.exiting = False
             facts.reason = ""
             facts.joins += 1
+    elif "[FLog::SingleSurfaceApp] shutDown:" in line or "appExiting:true" in line:
+        facts.exiting = True
     elif "[FLog::Network] Replicator created" in line or "[FLog::Network] serverId:" in line:
         facts.in_game = True
     elif facts.in_game and _TELEPORT in line:

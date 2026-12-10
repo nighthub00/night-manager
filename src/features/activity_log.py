@@ -122,17 +122,17 @@ def record_once(kind: str, account: str = "", detail: str = "", within: float = 
 
 def entries(since: float = 0.0, account: str = "", kinds: set[str] | None = None) -> list[dict]:
     """Rows newest first, filtered."""
-    with _LOCK:
-        rows = list(_load_locked())
     out = []
-    for row in reversed(rows):
-        if float(row.get("at", 0) or 0) < since:
-            break
-        if account and row.get("account") != account:
-            continue
-        if kinds and row.get("kind") not in kinds:
-            continue
-        out.append(dict(row))
+    # Walks back from the newest under the lock, so a short window doesn't copy every row.
+    with _LOCK:
+        for row in reversed(_load_locked()):
+            if float(row.get("at", 0) or 0) < since:
+                break
+            if account and row.get("account") != account:
+                continue
+            if kinds and row.get("kind") not in kinds:
+                continue
+            out.append(dict(row))
     return out
 
 

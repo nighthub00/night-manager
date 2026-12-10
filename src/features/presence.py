@@ -14,6 +14,7 @@ from typing import Callable
 
 import psutil
 import win32api
+import win32con
 import win32gui
 import win32process
 
@@ -28,6 +29,8 @@ _PROCESS_CACHE_LOCK = threading.RLock()
 _PROCESS_CACHE: dict[int, tuple[float, psutil.Process]] = {}
 _PROCESS_CACHE_TIME = 0.0
 _VALIDATION_CACHE: dict[tuple[int, float], bool] = {}
+# Per process start: does its command line say it is Roblox's tray app (--launch-to-tray)?
+_TRAY_CACHE: dict[tuple[int, float], bool] = {}
 _PROCESS_CACHE_MAX_AGE = 0.4
 _LOG_CACHE_LOCK = threading.RLock()
 _LOG_CACHE: dict[str, tuple[int, int, RobloxLogEntry | None]] = {}
@@ -262,6 +265,72 @@ def is_valid_roblox_game_client(
         return process_name_lower == "robloxplayerbeta.exe" if process_name_lower else False
 
 
+def _is_tray_app(process: psutil.Process, key: tuple[int, float]) -> bool:
+    """RobloxPlayerBeta.exe --launch-to-tray: Roblox's system tray app, left behind when a
+    game window closes. Read once per process; an unreadable command line counts as a client."""
+    with _PROCESS_CACHE_LOCK:
+        cached = _TRAY_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        args = [str(arg).lower() for arg in process.cmdline()]
+        tray = "--launch-to-tray" in args
+    except (OSError, psutil.Error):
+        tray = False
+    with _PROCESS_CACHE_LOCK:
+        _TRAY_CACHE[key] = tray
+    return tray
+
+
+def tray_apps() -> dict[int, tuple[float, psutil.Process]]:
+    """Roblox tray apps (no game client) with no window shown: what close_tray_apps ends."""
+    get_roblox_processes(force=True)
+    with _PROCESS_CACHE_LOCK:
+        keys = [key for key, tray in _TRAY_CACHE.items() if tray]
+        live = dict(_PROCESS_CACHE)
+    found: dict[int, tuple[float, psutil.Process]] = {}
+    for pid, create_time in keys:
+        if pid in live or pid in _EXCLUDED_PIDS:
+            continue
+        try:
+            process = psutil.Process(pid)
+            if abs(process.create_time() - create_time) > 0.01:
+                continue
+        except (OSError, psutil.Error):
+            continue
+        found[pid] = (create_time, process)
+    return found
+
+
+def close_tray_apps(min_age: float = 10.0) -> int:
+    """Ends the Roblox tray apps a closed client leaves behind (about 150 MB each; with
+    several clients one is left per close). Never a game client or one with a window."""
+    closed = 0
+    now = time.time()
+    for pid, (create_time, process) in tray_apps().items():
+        if now - create_time < min_age:
+            continue
+        try:
+            process.kill()
+            closed += 1
+        except (OSError, psutil.Error):
+            continue
+    if closed:
+        print(f"[INFO] Closed {closed} Roblox tray app(s) left behind by closed clients")
+    return closed
+
+
+def _shown_window(hwnd: int) -> bool:
+    try:
+        return bool(
+            win32gui.IsWindowVisible(hwnd)
+            and not win32gui.GetWindow(hwnd, win32con.GW_OWNER)
+            and (win32gui.GetWindowText(hwnd) or "").strip()
+        )
+    except Exception:
+        return False
+
+
 _EXCLUDED_PIDS: set[int] = set()
 
 
@@ -294,6 +363,7 @@ def get_roblox_processes(
             return dict(_PROCESS_CACHE)
 
     processes: dict[int, tuple[float, psutil.Process]] = {}
+    tray: dict[int, tuple[float, psutil.Process]] = {}
     try:
         # Only the name for every process (cheap); the start time, which costs a few ms
         # per process on Windows, is read for Roblox clients alone.
@@ -310,7 +380,11 @@ def get_roblox_processes(
                 if not is_valid_roblox_game_client(pid, process_name):
                     continue
 
-                processes[pid] = (float(process.create_time()), process)
+                create_time = float(process.create_time())
+                if _is_tray_app(process, (pid, create_time)):
+                    tray[pid] = (create_time, process)
+                    continue
+                processes[pid] = (create_time, process)
             except (
                 OSError,
                 psutil.NoSuchProcess,
@@ -325,8 +399,18 @@ def get_roblox_processes(
         psutil.ZombieProcess,
     ):
         pass
+    if tray:
+        # Roblox's tray app (started when a game window closes) is no client, unless it
+        # has opened a real window, in case Roblox ever plays a game in it.
+        tray_windows = get_windows_by_pid(set(tray))
+        for pid, value in tray.items():
+            if any(_shown_window(hwnd) for hwnd in tray_windows.get(pid, [])):
+                processes[pid] = value
     live_keys = {(pid, value[0]) for pid, value in processes.items()}
     with _PROCESS_CACHE_LOCK:
+        seen = live_keys | {(pid, value[0]) for pid, value in tray.items()}
+        for key in [k for k in _TRAY_CACHE if k not in seen]:
+            _TRAY_CACHE.pop(key, None)
         _VALIDATION_CACHE.clear()
         for key in live_keys:
             _VALIDATION_CACHE[key] = True

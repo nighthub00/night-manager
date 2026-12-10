@@ -153,6 +153,10 @@ def classify_end(client: TrackedClient) -> str:
         return "closed"
     if client.hung:
         return "hung"
+    # Its window was closed: the disconnect that follows names no reason. A server's
+    # disconnect before that (then the player closed the dialog) still counts as one.
+    if facts.exiting and not facts.teleporting and "reason" not in facts.reason.lower():
+        return "closed"
     if facts.disconnected and facts.left and not facts.teleporting:
         return "left"
     if facts.disconnected:
