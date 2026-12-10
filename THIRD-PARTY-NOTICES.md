@@ -18,7 +18,7 @@ core placement (`features/cpu_topology.py`), the memory guard (`features/memory_
 frame timing (`features/frame_timing.py`), the tuner (`features/tuner.py`) and the Windows
 check (`features/windows_check.py`); and, from 1.6.0, the command palette
 (`utils/command_palette.py`), the command line (`features/cli.py`) and the server browser
-(`utils/servers_page.py`).
+(`utils/servers_page.py`); and, from 1.7.0, the Home overview (`utils/home_page.py`).
 
 ```
 MIT License

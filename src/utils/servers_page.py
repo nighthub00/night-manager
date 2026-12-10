@@ -1,9 +1,11 @@
 """
 utils/servers_page.py
-Servers page: the public servers of a game (players, ping, frame rate), sorted and filtered,
-and a join button that sends the selected accounts to one server.
+Servers view of the Games tab: the public servers of the selected game (players, room,
+ping, frame rate), sorted and filtered, and a join that sends the ticked accounts to one.
 
-The page asks the main window for what it needs through callbacks, so it doesn't import ui.
+The view asks the main window for what it needs through callbacks, so it doesn't import ui.
+Embedded (the Games tab) it has no card or place box of its own: the game is the one picked
+in Discover, and the side panel's Join button joins the picked server.
 """
 
 from __future__ import annotations
@@ -36,10 +38,14 @@ class _NumberItem(QTreeWidgetItem):
 
 
 class ServersPage(QWidget):
+    server_changed = Signal()
+
     def __init__(self, *, place_text: Callable[[], str], selected: Callable[[], list[str]],
                  cookie_for: Callable[[list[str]], str], join: Callable[[list[str], str, str], None],
-                 game_name: Callable[[str, Callable[[str], None]], None], parent=None):
+                 game_name: Callable[[str, Callable[[str], None]], None], embedded: bool = False,
+                 parent=None):
         super().__init__(parent)
+        self.embedded = embedded
         self._place_text = place_text
         self._selected = selected
         self._cookie_for = cookie_for
@@ -53,20 +59,29 @@ class ServersPage(QWidget):
         self._servers: list[dict] = []
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 4, 10, 10)
         outer.setSpacing(10)
-        card = QFrame()
-        card.setObjectName("card")
-        outer.addWidget(card, 1)
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(10)
+        if embedded:
+            outer.setContentsMargins(0, 0, 0, 0)
+            lay = outer
+        else:
+            outer.setContentsMargins(10, 4, 10, 10)
+            card = QFrame()
+            card.setObjectName("card")
+            outer.addWidget(card, 1)
+            lay = QVBoxLayout(card)
+            lay.setContentsMargins(16, 14, 16, 14)
+            lay.setSpacing(10)
 
         top = QHBoxLayout()
         self.place_edit = QLineEdit()
         self.place_edit.setPlaceholderText("Place ID or game link (empty: the game in the Play box)")
         self.place_edit.returnPressed.connect(self.refresh)
         top.addWidget(self.place_edit, 1)
+        self.place_edit.setVisible(not embedded)
+        if embedded:
+            self.title_inline = QLabel("")
+            self.title_inline.setObjectName("sectionTitle")
+            top.addWidget(self.title_inline, 1)
         self.sort_combo = QComboBox()
         self.sort_combo.addItem("Most players", server_list.SORT_MOST)
         self.sort_combo.addItem("Fewest players", server_list.SORT_FEWEST)
@@ -81,9 +96,10 @@ class ServersPage(QWidget):
         top.addWidget(refresh)
         lay.addLayout(top)
 
-        self.title = QLabel("Pick a game and press Refresh.")
+        self.title = QLabel("Pick a game in Discover first." if embedded else "Pick a game and press Refresh.")
         self.title.setObjectName("sectionTitle")
         lay.addWidget(self.title)
+        self.title.setVisible(not embedded)
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Players", "Room", "Ping", "FPS", "Server"])
@@ -94,6 +110,7 @@ class ServersPage(QWidget):
         for column, width in enumerate((90, 70, 70, 70)):
             self.tree.setColumnWidth(column, width)
         self.tree.itemDoubleClicked.connect(lambda _item, _col: self.join_selected())
+        self.tree.currentItemChanged.connect(lambda *_: self.server_changed.emit())
         lay.addWidget(self.tree, 1)
 
         bottom = QHBoxLayout()
@@ -108,10 +125,11 @@ class ServersPage(QWidget):
         copy_btn.setToolTip("A roblox:// link that opens this exact server")
         copy_btn.clicked.connect(self._copy_link)
         bottom.addWidget(copy_btn)
-        join_btn = QPushButton("Join with Selected Accounts")
-        join_btn.setObjectName("primary")
-        join_btn.clicked.connect(self.join_selected)
-        bottom.addWidget(join_btn)
+        if not embedded:
+            join_btn = QPushButton("Join with Selected Accounts")
+            join_btn.setObjectName("primary")
+            join_btn.clicked.connect(self.join_selected)
+            bottom.addWidget(join_btn)
         lay.addLayout(bottom)
 
     def _place_id(self) -> str:
@@ -122,22 +140,34 @@ class ServersPage(QWidget):
         place = parsed.get("place_id") if isinstance(parsed, dict) else None
         return str(place) if place else ""
 
+    def _set_title(self, text: str) -> None:
+        self.title.setText(text)
+        if self.embedded:
+            self.title_inline.setText(text)
+
+    @property
+    def place(self) -> str:
+        return self._place
+
     def refresh(self) -> None:
         place = self._place_id()
         if not place:
-            self.title.setText("Enter a Place ID or a game link.")
+            self._set_title("Pick a game in Discover first." if self.embedded else "Enter a Place ID or a game link.")
+            self.tree.clear()
+            self._servers = []
+            self.status.setText("")
             return
         self._place = place
         self._next = ""
         self._servers = []
         self.tree.clear()
-        self.title.setText(f"Place {place}")
+        self._set_title(f"Place {place}")
         self._game_name(place, lambda name, p=place: self._named(p, name))
         self._load(more=False)
 
     def _named(self, place: str, name: str) -> None:
         if place == self._place and name:
-            self.title.setText(f"{name}  ·  place {place}")
+            self._set_title(f"Servers of {name}" if self.embedded else f"{name}  ·  place {place}")
 
     def _load(self, more: bool) -> None:
         if not self._place:
@@ -193,6 +223,9 @@ class ServersPage(QWidget):
             f"{shown} server(s)" + (f", {hidden} without room for {need}" if hidden else "")
             + (" · more available" if self._next else "")
         )
+
+    def current_job(self) -> str:
+        return self._current_job()
 
     def _current_job(self) -> str:
         item = self.tree.currentItem()

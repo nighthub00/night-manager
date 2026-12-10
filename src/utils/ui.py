@@ -127,6 +127,8 @@ import features.desktop_shortcuts as shortcuts_mod
 import features.memory_guard as memory_guard_mod
 import features.taskbar as taskbar_mod
 from utils.command_palette import CommandPalette, PaletteItem
+from utils.command_palette import score as command_palette_score
+from utils.home_page import HomeData, HomePage
 from utils.servers_page import ServersPage
 import features.vault_throttle as vault_throttle_mod
 import features.themes as themes_mod
@@ -2407,9 +2409,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             4: "Settings",
             5: "Console",
             6: "About",
-            8: "Charts",
+            8: "Games",
             9: "Clients",
-            10: "Servers",
+            10: "Home",
         }
         self._page_subtitles = {
             0: "Launch, organize and manage your Roblox accounts",
@@ -2420,9 +2422,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             5: "Live log output from every feature",
             6: f"{APP_NAME} by NightHub",
             7: "Secure your saved accounts before you start",
-            8: "Trending Roblox games: search one and join it with any account",
+            8: "Find a game, pick a server, join it with any accounts",
             9: "Every running client, live: what it is doing and what it uses",
-            10: "A game's public servers: pick one and send accounts there",
+            10: "Everything at a glance",
         }
         self._window_grid_hotkey_registered = False
         self._window_grid_hotkey_hwnd = 0
@@ -2584,6 +2586,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._setup_nav_btn.setChecked(True)
             self._page_stack.setCurrentIndex(7)
             self._set_page_header(7)
+        else:
+            QTimer.singleShot(0, lambda: self._show_page(10))
 
         self._bridge.game_name_ready.connect(self._game_name_label.setText)
 
@@ -3050,7 +3054,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             6: self._build_donations_panel,
             8: self._build_charts_panel,
             9: self._build_clients_panel,
-            10: self._build_servers_panel,
+            10: self._build_home_panel,
         }
 
         for index, page_name in self._page_names.items():
@@ -3574,10 +3578,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         _NAV = [
             ("MANAGE", None, None),
+            ("Home", "home", 10),
             ("Accounts", "accounts", 0),
             ("Clients", "clients", 9),
-            ("Charts", "chart", 8),
-            ("Servers", "search", 10),
+            ("Games", "chart", 8),
             ("Automation", "bolt", 1),
             ("SYSTEM", None, None),
             ("Settings", "settings", 4),
@@ -4900,13 +4904,27 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         # Left category list
         cat_panel = QFrame()
         cat_panel.setObjectName('settingsNavSurface')
-        cat_panel.setFixedWidth(150)
+        cat_panel.setFixedWidth(180)
         cat_panel.setStyleSheet(
             "QFrame#settingsNavSurface { background: transparent; border: 0; }"
         )
         cat_lay = QVBoxLayout(cat_panel)
         cat_lay.setContentsMargins(0, 2, 0, 10)
         cat_lay.setSpacing(2)
+
+        self._settings_search = QLineEdit()
+        self._settings_search.setObjectName("searchField")
+        self._settings_search.setPlaceholderText("Search settings")
+        self._settings_search.setClearButtonEnabled(True)
+        self._settings_search.addAction(_svg_icon("search", MUTED), QLineEdit.ActionPosition.LeadingPosition)
+        cat_lay.addWidget(self._settings_search)
+        cat_lay.addSpacing(6)
+        settings_results = QListWidget()
+        settings_results.setObjectName("settingsResults")
+        settings_results.setFrameShape(QFrame.Shape.NoFrame)
+        settings_results.setWordWrap(True)
+        settings_results.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        settings_results.setVisible(False)
 
         cat_header = QLabel("CATEGORIES")
         cat_header.setObjectName("navSection")
@@ -4943,8 +4961,40 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             cat_lay.addWidget(btn)
             cat_buttons.append(btn)
 
+        cat_lay.addWidget(settings_results, 1)
         cat_lay.addStretch(1)
         self._settings_switch_cat = _switch_cat
+        self._settings_stack = content_stack
+
+        def _search_settings(text: str) -> None:
+            searching = bool(text.strip())
+            for button in cat_buttons:
+                button.setVisible(not searching)
+            cat_header.setText("RESULTS" if searching else "CATEGORIES")
+            settings_results.setVisible(searching)
+            settings_results.clear()
+            if not searching:
+                return
+            for label, _tip, page, category, widget in self._settings_matches(text):
+                item = QListWidgetItem(f"{label}  ·  {category}")
+                item.setData(Qt.ItemDataRole.UserRole, (page, widget))
+                item.setToolTip(_tip or label)
+                settings_results.addItem(item)
+            if not settings_results.count():
+                empty = QListWidgetItem("Nothing found")
+                empty.setFlags(Qt.ItemFlag.NoItemFlags)
+                settings_results.addItem(empty)
+
+        def _open_result(item: QListWidgetItem) -> None:
+            target = item.data(Qt.ItemDataRole.UserRole)
+            if target:
+                self._settings_goto(*target)
+
+        self._settings_search.textChanged.connect(_search_settings)
+        settings_results.itemClicked.connect(_open_result)
+        self._settings_search.returnPressed.connect(
+            lambda: settings_results.count() and _open_result(settings_results.item(0))
+        )
 
         root_lay.addWidget(cat_panel)
         root_lay.addWidget(content_card, 1)
@@ -6443,6 +6493,28 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             "Deletes Roblox logs over a day old or over 50 MB, never a running client's.",
         ))
         f.addStretch(1)
+
+        # Everything a setting is called, for the search box and Ctrl+K.
+        category_of = {page: name for name, page in CATEGORIES}
+        seen = set()
+        self._settings_index = []
+        for page in range(content_stack.count()):
+            for widget in content_stack.widget(page).findChildren(QWidget):
+                if isinstance(widget, (QCheckBox, QPushButton)):
+                    label = widget.text()
+                elif isinstance(widget, QLabel) and not widget.wordWrap():
+                    label = widget.text()
+                else:
+                    continue
+                label = " ".join((label or "").replace("&", "").split())
+                if not (3 <= len(label) <= 70) or label.startswith("<") or (label, page) in seen:
+                    continue
+                if "+" in label and any(k in label for k in ("Ctrl", "Alt", "Shift", "Win")):
+                    continue     # a hotkey shown on its capture button
+                if label.isupper():
+                    label = label.title()
+                seen.add((label, page))
+                self._settings_index.append((label, widget.toolTip(), page, category_of.get(page, ""), widget))
 
         return panel
 
@@ -7994,6 +8066,219 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             lambda result: self._bridge.chromium_done.emit(result),
         )
 
+    # Home, the Games tab (Discover + Servers), settings search and toasts
+
+    def _toast(self, text: str, kind: str = "ok") -> None:
+        """A short note at the bottom of the window that goes away by itself."""
+        host = self.centralWidget()
+        if host is None or not text:
+            return
+        toast = getattr(self, "_toast_lbl", None)
+        if toast is None:
+            toast = self._toast_lbl = QLabel(host)
+            toast.setWordWrap(True)
+            toast.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._toast_timer = QTimer(self)
+            self._toast_timer.setSingleShot(True)
+            self._toast_timer.timeout.connect(toast.hide)
+        color = {"ok": SUCCESS, "warn": WARN, "bad": DANGER}.get(kind, ACCENT_TEXT)
+        toast.setStyleSheet(
+            f"background: {CARD}; color: {TEXT}; border: 1px solid {color};"
+            f" border-left: 4px solid {color}; border-radius: 8px; padding: 9px 16px;"
+        )
+        toast.setText(text)
+        metrics = toast.fontMetrics()
+        width = max(160, min(560, host.width() - 80, metrics.horizontalAdvance(text) + 48))
+        text_height = metrics.boundingRect(QRect(0, 0, width - 40, 2000), int(Qt.TextFlag.TextWordWrap), text).height()
+        toast.setFixedSize(width, text_height + 22)
+        toast.move((host.width() - toast.width()) // 2, 62)
+        toast.show()
+        toast.raise_()
+        self._toast_timer.start(3800 if len(text) < 80 else 6000)
+
+    # Home
+
+    def _build_home_panel(self) -> QWidget:
+        colors = {
+            "text": TEXT, "muted": MUTED, "faint": FAINT, "line": LINE, "card": CARD,
+            "accent": FG_ACCENT, "accent_text": ACCENT_TEXT, "ok": SUCCESS, "warn": WARN, "danger": DANGER,
+        }
+        self._home_page = HomePage(colors=colors, actions={
+            "go": self._show_page,
+            "settings": self._open_settings,
+            "join_favourite": lambda f: self._join_favourite(f, self._get_selected_usernames()),
+            "palette": self._show_command_palette,
+            "games": lambda: self._show_page(8),
+            "tile": self._on_clients_tile,
+            "minimize": lambda: self._show_all_clients(win32con.SW_MINIMIZE),
+            "restore": lambda: self._show_all_clients(win32con.SW_RESTORE),
+            "stop_all": lambda: self._stop_everything(confirm=True),
+            "focus_client": self._focus_client,
+            "activity": self._show_activity_log,
+        })
+        self._home_timer = QTimer(self)
+        self._home_timer.setInterval(2000)
+        self._home_timer.timeout.connect(self._home_tick)
+        self._home_timer.start()
+        QTimer.singleShot(0, self._home_tick)
+        return self._home_page
+
+    def _home_data(self) -> HomeData:
+        try:
+            memory = psutil.virtual_memory()
+            mem_percent, used, total = memory.percent, (memory.total - memory.available) / 1024 ** 3, memory.total / 1024 ** 3
+        except (psutil.Error, OSError):
+            mem_percent, used, total = 0.0, 0.0, 0.0
+        try:
+            cpu = psutil.cpu_percent(interval=None)
+        except (psutil.Error, OSError):
+            cpu = 0.0
+        flagged = []
+        for username, data in self.manager.accounts.items():
+            standing = str((data or {}).get("standing") or "") if isinstance(data, dict) else ""
+            if standing and standing != standing_mod.GOOD:
+                label = standing_mod.LABELS.get(standing, standing).lower()
+                flagged.append(f"{self._display_name(username)} ({label})")
+        outage = ""
+        if outage_mod.active():
+            since = outage_mod.since()
+            outage = ("Roblox looks down: several clients dropped at once"
+                      + (f" {_short_duration(time.time() - since)} ago" if since else "")
+                      + ". Auto-Rejoin keeps trying on a slow schedule.")
+        held, why = memory_guard_mod.holding()
+        try:
+            configs = ar.load_configs()
+        except Exception:
+            configs = {}
+        return HomeData(
+            accounts=len(self.manager.accounts),
+            flagged=flagged,
+            clients=list(self._latest_clients),
+            game_names=dict(self._game_names),
+            rejoin_active=sum(1 for w in self._ar_workers.values() if w.is_alive()),
+            rejoin_configured=len(configs) if isinstance(configs, dict) else 0,
+            memory_percent=mem_percent, memory_used_gb=used, memory_total_gb=total,
+            cpu_percent=cpu,
+            outage=outage,
+            memory_held=(why[:1].upper() + why[1:] + ": Auto-Rejoin waits.") if held else "",
+            activity=activity_log_mod.entries(since=time.time() - 3 * 86400)[:30],
+            activity_labels=dict(activity_log_mod.KINDS),
+            favourites=favorites_mod.load_favorites(),
+            countdown=self._countdown_text(),
+            streamer=bool(actions.get_ui_setting("streamer_mode", False)),
+        )
+
+    def _home_tick(self) -> None:
+        page = getattr(self, "_home_page", None)
+        if page is None or not page.isVisible():
+            return
+        try:
+            page.update_data(self._home_data())
+        except Exception as exc:
+            print(f"[WARNING] Home: {type(exc).__name__}: {exc}")
+
+    # Games: Discover and Servers share the selected game and the Join with list
+
+    def _show_games_tab(self, key: str) -> None:
+        if key not in ("discover", "servers") or not hasattr(self, "_games_stack"):
+            return
+        self._games_tab = key
+        self._games_tab_btns[key].setChecked(True)
+        self._games_stack.setCurrentIndex(0 if key == "discover" else 1)
+        if key == "servers":
+            place = str((self._charts_game or {}).get("place_id", ""))
+            if place != self._games_servers.place or not self._games_servers.tree.topLevelItemCount():
+                self._games_servers.refresh()
+        self._update_chart_join_button()
+
+    def _games_on_game_changed(self) -> None:
+        if getattr(self, "_games_tab", "discover") == "servers":
+            place = str((self._charts_game or {}).get("place_id", ""))
+            if place != self._games_servers.place:
+                self._games_servers.refresh()
+
+    def _cookie_of_first(self, usernames: list[str]) -> str:
+        return self.manager.accounts.get(usernames[0], {}).get("cookie", "") if usernames else ""
+
+    def _game_name_async(self, place: str, done) -> None:
+        def _work():
+            name = actions.fetch_game_name(place)
+            self._bridge.ui_call.emit(lambda: done(name))
+
+        threading.Thread(target=_work, daemon=True, name="game-name").start()
+
+    def _join_server(self, usernames: list[str], place: str, job: str) -> None:
+        if not usernames:
+            _show_error(self, "No accounts ticked", "Tick at least one account under Join with.")
+            return
+        if not self._guard_invalid(usernames) or not self._confirm_launch("this server", usernames):
+            return
+        self._note_launch_batch(usernames)
+        print(f"[INFO] Joining server {job[:8]} of place {place} with {len(usernames)} account(s)")
+        actions.join_job_id(self.manager, usernames, place, job, on_done=self._emit_launch_done)
+
+    def _games_show_place(self, place_id: str, tab: str = "servers") -> None:
+        """Opens the Games tab on a place (looked up so the side panel can show it)."""
+        place_id = str(place_id or "").strip()
+        self._show_page(8)
+        if not place_id.isdigit():
+            return
+
+        def _work():
+            game = charts_mod.lookup_place(place_id) or {
+                "universe_id": "", "place_id": place_id, "name": f"Place {place_id}", "playing": 0,
+                "up_votes": 0, "down_votes": 0, "genre": "", "maturity": "", "sponsored": False,
+            }
+            self._bridge.ui_call.emit(lambda: self._games_set_game(game, tab))
+
+        threading.Thread(target=_work, daemon=True, name="games-lookup").start()
+
+    def _games_set_game(self, game: dict, tab: str) -> None:
+        self._charts_game = game
+        self._update_chart_detail()
+        self._show_games_tab(tab)
+        self._games_on_game_changed()
+
+    def _open_servers_for_play_box(self) -> None:
+        text = self._place_id_edit.currentText().strip()
+        place = text if text.isdigit() else str(launch_target_mod.parse(text).get("place_id") or "") if text else ""
+        if not place:
+            self._show_page(8)
+            self._show_games_tab("servers")
+            return
+        self._games_show_place(place, "servers")
+
+    # Settings search
+
+    def _settings_goto(self, page: int, widget) -> None:
+        self._show_page(4)
+        self._settings_switch_cat(page)
+        stack = getattr(self, "_settings_stack", None)
+        host = stack.widget(page) if stack is not None else None
+        if isinstance(host, QScrollArea) and widget is not None and isValid(widget):
+            QTimer.singleShot(0, lambda: host.ensureWidgetVisible(widget, 40, 120))
+            before = widget.styleSheet()
+            widget.setStyleSheet(before + f"; background: {ACCENT_SOFT}; border-radius: 4px;")
+            QTimer.singleShot(1600, lambda: isValid(widget) and widget.setStyleSheet(before))
+
+    def _settings_matches(self, text: str, limit: int = 40) -> list[tuple]:
+        index = getattr(self, "_settings_index", [])
+        words = [w for w in text.lower().split() if w]
+        exact = [entry for entry in index
+                 if all(w in f"{entry[0]} {entry[1]} {entry[3]}".lower() for w in words)]
+        if exact:
+            exact.sort(key=lambda e: (not all(w in e[0].lower() for w in words), e[0].lower().find(words[0]), e[0]))
+            return exact[:limit]
+        scored = []
+        for entry in index:
+            label, tip, _page, category, _widget = entry
+            best = max(command_palette_score(text, label), command_palette_score(text, tip) // 3,
+                       command_palette_score(text, category) // 4)
+            if best:
+                scored.append((-best, label, entry))
+        scored.sort(key=lambda row: (row[0], row[1]))
+        return [entry for _, _, entry in scored[:limit]]
+
     # Tier 4: command palette, paste anywhere, game suggestions, client selection and
     # countdowns, taskbar progress, client hotkeys, command line, Servers page
 
@@ -8021,10 +8306,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                                      self._page_subtitles.get(index, "")))
         for name, page in self._SETTINGS_CATEGORY_PAGES:
             items.append(PaletteItem(f"Settings: {name}", "Settings", lambda p=page: self._open_settings(p)))
+
         for title, run, words in (
             ("Join the game in the Play box", self._on_join_place, "launch play start"),
             ("Paste a link from the clipboard", lambda: self._on_paste_anywhere(quiet=False), "url join"),
             ("Servers of the game in the Play box", self._open_servers_for_play_box, "server browser job"),
+            ("Find a game", lambda: (self._show_page(8), self._show_games_tab("discover")), "charts search trending"),
             ("Stop All: close every client and stop Auto-Rejoin", lambda: self._stop_everything(confirm=True),
              "panic kill"),
             ("Close all clients", lambda: self._confirm_then(
@@ -8053,6 +8340,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         for username in self.manager.accounts:
             items.append(PaletteItem(f"Select {self._display_name(username)}", "Account",
                                      lambda u=username: self._select_account(u), "account"))
+        # Single settings last, so on a tie a page or an action comes first.
+        self._ensure_page_built(4)
+        for label, tip, page, category, widget in getattr(self, "_settings_index", []):
+            items.append(PaletteItem(f"{label}", f"Setting · {category}",
+                                     lambda p=page, w=widget: self._settings_goto(p, w), tip[:120]))
         return items
 
     def _show_command_palette(self) -> None:
@@ -8090,6 +8382,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._place_id_edit.setCurrentText(text)
         self._place_id_edit.setFocus()
         print(f"[INFO] Pasted {launch_target_mod.describe(parsed)}: pick accounts and press Join")
+        self._toast(f"Pasted {launch_target_mod.describe(parsed)}. Pick accounts and press Join.", "info")
 
     # Game-name suggestions in the Play box
 
@@ -8105,6 +8398,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._suggest_timer.timeout.connect(self._fetch_game_suggestions)
         self._suggest_query = ""
         self._place_id_edit.lineEdit().textEdited.connect(self._on_place_text_edited)
+        self._place_id_edit.lineEdit().returnPressed.connect(self._on_place_enter)
         self._bridge.game_suggestions.connect(self._on_game_suggestions)
 
     def _on_place_text_edited(self, text: str) -> None:
@@ -8139,6 +8433,16 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._suggest_model.appendRow(item)
         if self._suggest_model.rowCount():
             self._suggest_completer.complete()
+
+    def _on_place_enter(self) -> None:
+        """Enter on a typed game name takes the first suggestion."""
+        text = self._place_id_edit.currentText().strip()
+        if not text or text.isdigit() or not self._suggest_model.rowCount() or text != self._suggest_query:
+            return
+        place = self._suggest_model.item(0).data(Qt.ItemDataRole.UserRole)
+        if place:
+            self._suggest_completer.popup().hide()
+            QTimer.singleShot(0, lambda: self._place_id_edit.setCurrentText(str(place)))
 
     def _on_suggestion_chosen(self, index) -> None:
         place = index.data(Qt.ItemDataRole.UserRole)
@@ -8371,7 +8675,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
     def _make_shortcut(self, name: str, arguments: str, description: str) -> None:
         result = shortcuts_mod.create(name, arguments, description)
         if result:
-            _show_info(self, "Desktop Shortcut", result.message)
+            self._toast(result.message)
         else:
             _show_error(self, "Desktop Shortcut", result.message)
 
@@ -8411,39 +8715,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                   if accounts.item(i).checkState() == Qt.CheckState.Checked]
         self._make_shortcut(name_edit.text(), cli_mod.shortcut_arguments(favourite, picked),
                             f"NIGHT MANAGER: join {title}")
-
-    # Servers page
-
-    def _build_servers_panel(self) -> QWidget:
-        def _cookie(usernames: list[str]) -> str:
-            return self.manager.accounts.get(usernames[0], {}).get("cookie", "") if usernames else ""
-
-        def _join(usernames: list[str], place: str, job: str) -> None:
-            if not self._guard_invalid(usernames) or not self._confirm_launch("this server", usernames):
-                return
-            self._note_launch_batch(usernames)
-            actions.join_job_id(self.manager, usernames, place, job, on_done=self._emit_launch_done)
-
-        def _name(place: str, done) -> None:
-            def _work():
-                name = actions.fetch_game_name(place)
-                self._bridge.ui_call.emit(lambda: done(name))
-
-            threading.Thread(target=_work, daemon=True, name="servers-game-name").start()
-
-        self._servers_page = ServersPage(
-            place_text=lambda: self._place_id_edit.currentText(),
-            selected=self._get_selected_usernames,
-            cookie_for=_cookie, join=_join, game_name=_name,
-        )
-        return self._servers_page
-
-    def _open_servers_for_play_box(self) -> None:
-        self._show_page(10)
-        page = getattr(self, "_servers_page", None)
-        if page is not None:
-            page.place_edit.clear()
-            page.refresh()
 
     # Tier 3: frame timing, tuner, Windows check
 
@@ -10463,6 +10734,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 linked_place = parsed.get("place_id")
                 if linked_place:
                     self._fetch_game_name_for(str(linked_place))
+                elif re.fullmatch(r"[^/:.@]{2,60}", place_id) and re.search(r"[A-Za-z]", place_id):
+                    self._game_name_label.setText("Pick a game from the list (or press Enter for the first)")
                 elif parsed["kind"] in ("Invalid", "Unsupported"):
                     self._game_name_label.setText(parsed["reason"])
                 else:
@@ -10581,6 +10854,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         favorites_mod.add_favorite(place_id, name.strip(), private)
         self._refresh_favorites_dropdown()
         print(f"[SUCCESS] Saved favorite: {name.strip()} (Place {place_id})")
+        self._toast(f"Saved {name.strip()} to favourites")
 
     def _on_add_account_browser(self):
         actions.add_account_browser(
@@ -12451,8 +12725,35 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         card = QFrame()
         card.setObjectName("card")
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(16, 14, 16, 14)
+        card_lay = QVBoxLayout(card)
+        card_lay.setContentsMargins(16, 10, 16, 14)
+        card_lay.setSpacing(10)
+        tabs = QFrame()
+        tabs.setObjectName("segmented")
+        tabs_lay = QHBoxLayout(tabs)
+        tabs_lay.setContentsMargins(0, 0, 0, 0)
+        tabs_lay.setSpacing(4)
+        tab_group = QButtonGroup(tabs)
+        tab_group.setExclusive(True)
+        self._games_tab_btns: dict[str, QPushButton] = {}
+        self._games_tab = "discover"
+        for key, label in (("discover", "Discover"), ("servers", "Servers")):
+            seg = QPushButton(label)
+            seg.setObjectName("segment")
+            seg.setCheckable(True)
+            seg.setCursor(Qt.CursorShape.PointingHandCursor)
+            seg.clicked.connect(lambda _=False, k=key: self._show_games_tab(k))
+            tab_group.addButton(seg)
+            tabs_lay.addWidget(seg)
+            self._games_tab_btns[key] = seg
+        tabs_row = QHBoxLayout()
+        tabs_row.addWidget(tabs)
+        tabs_row.addStretch(1)
+        card_lay.addLayout(tabs_row)
+        discover = QWidget()
+        discover.setStyleSheet(".QWidget { background: transparent; }")
+        lay = QVBoxLayout(discover)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
         header = QHBoxLayout()
@@ -12520,8 +12821,23 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._chart_list.itemDoubleClicked.connect(lambda _item: self._on_charts_join())
         self._chart_columns = _ListColumns(self._chart_list, 280, self)
         lay.addWidget(self._chart_list, 1)
+        self._games_servers = ServersPage(
+            embedded=True,
+            place_text=lambda: str((self._charts_game or {}).get("place_id", "")),
+            selected=self._chart_checked_usernames,
+            cookie_for=self._cookie_of_first,
+            join=self._join_server,
+            game_name=self._game_name_async,
+        )
+        self._games_stack = QStackedWidget()
+        self._games_stack.setStyleSheet("QStackedWidget { background: transparent; }")
+        self._games_stack.addWidget(discover)
+        self._games_stack.addWidget(self._games_servers)
+        card_lay.addWidget(self._games_stack, 1)
         page_lay.addWidget(card, 1)
         page_lay.addWidget(self._build_chart_side_panel())
+        self._games_servers.server_changed.connect(self._update_chart_join_button)
+        self._games_tab_btns["discover"].setChecked(True)
         self._update_chart_detail()
         return page
 
@@ -12624,6 +12940,15 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._chart_join_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._chart_join_btn.clicked.connect(self._on_charts_join)
         lay.addWidget(self._chart_join_btn)
+        self._chart_servers_btn = QPushButton("  Pick a Server")
+        self._chart_servers_btn.setObjectName("ghost")
+        self._chart_servers_btn.setIcon(_svg_icon("search", MUTED, size=14))
+        self._chart_servers_btn.setToolTip("This game's public servers: players, room, ping and FPS")
+        self._chart_servers_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._chart_servers_btn.clicked.connect(
+            lambda: self._show_games_tab("discover" if self._games_tab == "servers" else "servers")
+        )
+        lay.addWidget(self._chart_servers_btn)
 
         quick = QHBoxLayout()
         quick.setSpacing(6)
@@ -12789,6 +13114,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if isinstance(game, dict):
             self._charts_game = game
             self._update_chart_detail()
+            self._games_on_game_changed()
 
     def _update_chart_detail(self) -> None:
         game = self._charts_game
@@ -12875,7 +13201,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             text = "  Join with 1 account"
         else:
             text = "  Join Game"
+        on_servers = getattr(self, "_games_tab", "") == "servers"
+        if on_servers and hasattr(self, "_games_servers") and self._games_servers.current_job():
+            text = "  Join This Server" + (f" ({count})" if count else "")
         self._chart_join_btn.setText(text)
+        if hasattr(self, "_chart_servers_btn"):
+            self._chart_servers_btn.setText("  Back to Discover" if on_servers else "  Pick a Server")
         self._chart_join_btn.setEnabled(self._charts_game is not None)
 
     def _on_charts_join(self) -> None:
@@ -12883,6 +13214,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if game is None:
             return
         usernames = self._chart_checked_usernames()
+        job = self._games_servers.current_job() if getattr(self, "_games_tab", "") == "servers" else ""
+        if job:
+            self._join_server(usernames, str(game["place_id"]), job)
+            return
         if not usernames:
             _show_error(self, "No accounts ticked", "Tick at least one account under Join with.")
             return
@@ -12899,6 +13234,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._chart_list.setCurrentItem(item)
         menu = QMenu(self)
         menu.addAction("Join", self._on_charts_join)
+        menu.addAction("Pick a Server", lambda: self._show_games_tab("servers"))
         menu.addAction("Use in Launch panel", self._on_chart_use_in_launch)
         menu.addSeparator()
         menu.addAction("Copy Place ID", self._on_chart_copy_place_id)
@@ -13125,6 +13461,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         )
         if not operation_result:
             self._show_operation_error(operation_result)
+        elif operation_result.message:
+            self._toast(operation_result.message)
 
     def _operation_error_message_text(self, result: OperationResult) -> str:
         lines = [
