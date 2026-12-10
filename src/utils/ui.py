@@ -11251,12 +11251,71 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             failure_message="The account could not be added.",
         )
         if operation_result:
-            # Auto-refresh the account list
             self._refresh_account_list()
-            if operation_result.message:
+            names = self._account_names_in(operation_result.message or "")
+            if names:
+                QTimer.singleShot(0, lambda: self._announce_added(names))
+            elif operation_result.message:
                 _show_info(self, "Account Added", operation_result.message)
         else:
             self._show_operation_error(operation_result)
+
+    def _account_names_in(self, text: str) -> list[str]:
+        """Saved account names that appear in an add flow's message, in the order given."""
+        found = []
+        for name in self.manager.accounts:
+            match = re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text)
+            if match:
+                found.append((match.start(), name))
+        return [name for _, name in sorted(found)]
+
+    def _announce_added(self, names: list[str]) -> None:
+        """The account(s) just added: picked in the list, and a card that says so (it was a
+        plain message box that only showed the name)."""
+        self._select_accounts(names)
+        renewed = []
+        for name in names:
+            stamp = str((self.manager.accounts.get(name) or {}).get("added_date") or "")
+            try:
+                if time.time() - time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S")) > 300:
+                    renewed.append(name)
+            except ValueError:
+                pass
+        card = getattr(self, "_added_card", None)
+        if card is None:
+            card = self._added_card = _AddedCard(self.centralWidget())
+            card.add_another.connect(self._on_add_account)
+            card.add_note.connect(self._on_edit_note)
+        shown = [self._display_name(n) for n in names]
+        if len(names) == 1:
+            title = "Signed in again" if renewed else "Account added"
+            body = (f"{shown[0]} has a fresh sign-in. Its note and password are kept." if renewed
+                    else f"{shown[0]} is in your list and selected, ready to join a game.")
+        else:
+            title = f"{len(names)} accounts added"
+            body = ", ".join(shown[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+            if renewed:
+                body += f"  ·  {len(renewed)} signed in again"
+        streamer = bool(actions.get_ui_setting("streamer_mode", False))
+        card.show_for(title, body, None if streamer else self._home_avatar(names[0], 40), note=len(names) == 1)
+        if not streamer and len(names) == 1:
+            # A new account's picture arrives a moment later.
+            QTimer.singleShot(2500, lambda n=names[0]: card.set_avatar(self._home_avatar(n, 40))
+                              if card.isVisible() else None)
+
+    def _select_accounts(self, names: list[str]) -> None:
+        single = self._account_list.selectionMode() == QAbstractItemView.SelectionMode.SingleSelection
+        wanted = set(names[:1] if single else names)
+        self._show_page(0)
+        self._account_list.clearSelection()
+        first = None
+        for row in range(self._account_list.count()):
+            item = self._account_list.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) in wanted:
+                item.setSelected(True)
+                first = first or item
+        if first is not None:
+            self._account_list.scrollToItem(first)
 
     def _on_account_reorder(self, from_row: int, insert_before_row: int): # Reoder accounts
         items = list(self.manager.accounts.items())
@@ -14260,6 +14319,90 @@ _DLG_STYLE = f"""
     QPushButton:hover   {{ background: {SELECT}; }}
     QPushButton:pressed {{ background: {ACCENT_SOFT}; }}
 """
+
+
+class _AddedCard(QFrame):
+    """A card at the top of the window after an account is added: its picture, what
+    happened, and the next things to do. Goes away by itself, but not while hovered."""
+
+    add_another = Signal()
+    add_note = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setObjectName("addedCard")
+        self.setStyleSheet(
+            f"QFrame#addedCard {{ background: {CARD}; border: 1px solid {LINE_STRONG};"
+            f" border-left: 3px solid {SUCCESS}; border-radius: 10px; }}"
+            f"QFrame#addedCard QLabel {{ background: transparent; }}"
+        )
+        self.setFixedWidth(400)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 12, 10, 12)
+        lay.setSpacing(12)
+        self.avatar = QLabel()
+        self.avatar.setFixedSize(40, 40)
+        lay.addWidget(self.avatar, 0, Qt.AlignmentFlag.AlignTop)
+        words = QVBoxLayout()
+        words.setSpacing(3)
+        self.title = QLabel("")
+        self.title.setStyleSheet(f"color: {TEXT}; font-size: 13px; font-weight: 600;")
+        words.addWidget(self.title)
+        self.body = QLabel("")
+        self.body.setWordWrap(True)
+        self.body.setTextFormat(Qt.TextFormat.PlainText)
+        self.body.setStyleSheet(f"color: {MUTED}; font-size: 12px;")
+        words.addWidget(self.body)
+        links = QHBoxLayout()
+        links.setSpacing(14)
+        links.setContentsMargins(0, 4, 0, 0)
+        self.note_btn = QPushButton("Add a note")
+        another = QPushButton("Add another")
+        for button, signal in ((self.note_btn, self.add_note), (another, self.add_another)):
+            button.setObjectName("linkButton")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _=False, s=signal: (self.hide(), s.emit()))
+            links.addWidget(button)
+        links.addStretch(1)
+        words.addLayout(links)
+        lay.addLayout(words, 1)
+        close = QToolButton()
+        close.setIcon(_svg_icon("close", MUTED, size=12))
+        close.setAutoRaise(True)
+        close.setToolTip("Dismiss")
+        close.clicked.connect(self.hide)
+        lay.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(8000)
+        self._timer.timeout.connect(self.hide)
+        self.hide()
+
+    def show_for(self, title: str, body: str, avatar: QPixmap | None, note: bool) -> None:
+        self.title.setText(title)
+        self.body.setText(body)
+        self.set_avatar(avatar)
+        self.note_btn.setVisible(note)
+        self.adjustSize()
+        host = self.parentWidget()
+        self.move((host.width() - self.width()) // 2, 62)
+        self.show()
+        self.raise_()
+        self._timer.start()
+
+    def set_avatar(self, avatar: QPixmap | None) -> None:
+        has = avatar is not None and not avatar.isNull()
+        if has:
+            self.avatar.setPixmap(avatar)
+        self.avatar.setVisible(has)
+
+    def enterEvent(self, event):
+        self._timer.stop()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._timer.start(3000)
+        super().leaveEvent(event)
 
 
 class _SearchPill(QPushButton):
