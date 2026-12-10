@@ -11,12 +11,25 @@ import hashlib
 import platform
 import subprocess
 from Crypto.Cipher import AES  # nosec B413
-from Crypto.Random import get_random_bytes  # nosec B413
-from Crypto.Protocol.KDF import PBKDF2  # nosec B413
+from Crypto.Random import get_random_bytes  # nosec B413  (re-exported)
+from Crypto.Protocol.KDF import PBKDF2, scrypt  # nosec B413
 
 from utils.atomic_file import write_json_atomic
 
 _MACHINE_ID_CACHE = {}
+
+# Password key derivation. "pbkdf2" (100k rounds) is what older builds wrote; new and upgraded
+# data uses scrypt, which costs an attacker memory as well as time for every guess.
+KDF_PBKDF2 = "pbkdf2"
+KDF_SCRYPT = "scrypt"
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 17, 8, 1
+
+# The Windows-protected vault: a random data key, sealed by Windows (DPAPI, this user only)
+# and, for when Windows can't open it (new Windows install, profile reset), by a recovery code.
+VAULT_SCHEME = "dpapi-v2"
+_DPAPI_ENTROPY = b"NIGHT MANAGER vault v2"
+_RECOVERY_AAD = b"NIGHT MANAGER recovery v1"
+_RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"    # no 0/O, 1/I
 
 class EncryptionError(Exception):
     pass
@@ -29,6 +42,58 @@ class HardwareDecryptionError(EncryptionError):
 
 class PasswordDecryptionError(EncryptionError):
     pass
+
+class VaultKeyError(EncryptionError):
+    """Windows could not open the vault key (and no working recovery code was given)."""
+    pass
+
+
+def scrypt_key(secret: bytes, salt: bytes) -> bytes:
+    return scrypt(secret, salt, 32, N=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P)
+
+
+def dpapi_protect(data: bytes) -> bytes:
+    import win32crypt
+    # CRYPTPROTECT_UI_FORBIDDEN: never show a prompt.
+    return win32crypt.CryptProtectData(data, "NIGHT MANAGER vault", _DPAPI_ENTROPY, None, None, 0x1)
+
+
+def dpapi_unprotect(blob: bytes) -> bytes:
+    import win32crypt
+    return win32crypt.CryptUnprotectData(blob, _DPAPI_ENTROPY, None, None, 0x1)[1]
+
+
+def new_recovery_code() -> str:
+    """25 characters from a 32-letter alphabet (125 bits), shown as 5 groups of 5."""
+    raw = "".join(_RECOVERY_ALPHABET[b % 32] for b in get_random_bytes(25))
+    return "-".join(raw[i:i + 5] for i in range(0, 25, 5))
+
+
+def normalize_recovery_code(code: str) -> str:
+    text = "".join(ch for ch in str(code or "").upper() if ch.isalnum())
+    return text
+
+
+def seal_with_recovery_code(data_key: bytes, code: str) -> dict:
+    salt = get_random_bytes(16)
+    cipher = AES.new(scrypt_key(normalize_recovery_code(code).encode("ascii"), salt), AES.MODE_GCM)
+    cipher.update(_RECOVERY_AAD)
+    sealed, tag = cipher.encrypt_and_digest(data_key)
+    b64 = lambda raw: base64.b64encode(raw).decode("ascii")
+    return {"kdf": KDF_SCRYPT, "salt": b64(salt), "nonce": b64(cipher.nonce), "tag": b64(tag), "key": b64(sealed)}
+
+
+def open_with_recovery_code(sealed: dict, code: str) -> bytes:
+    try:
+        raw = {k: base64.b64decode(sealed[k], validate=True) for k in ("salt", "nonce", "tag", "key")}
+        cipher = AES.new(
+            scrypt_key(normalize_recovery_code(code).encode("ascii"), raw["salt"]), AES.MODE_GCM,
+            nonce=raw["nonce"],
+        )
+        cipher.update(_RECOVERY_AAD)
+        return cipher.decrypt_and_verify(raw["key"], raw["tag"])
+    except Exception as exc:
+        raise VaultKeyError("The recovery code did not open the vault key.") from exc
 
 def _decode_encrypted_package(encrypted_package):
     if not isinstance(encrypted_package, dict):
@@ -49,11 +114,35 @@ def _decode_encrypted_package(encrypted_package):
         ) from exc
 
 class HardwareEncryption:
-    """Hardware-based encryption using machine-specific identifiers"""
-    
-    def __init__(self):
-        self.machine_id = self._get_machine_id()
-        self.key = self._derive_key_from_machine_id(self.machine_id)
+    """This-PC encryption. With a vault data key (the Windows-protected vault) everything is
+    written with that key; data from older builds, sealed with a key derived from machine
+    identifiers, is still read."""
+
+    def __init__(self, data_key: bytes | None = None):
+        self.data_key = data_key
+        self._machine_id = None
+        self._key = None
+
+    # The machine-identifier key is only worked out when something needs it.
+    @property
+    def machine_id(self):
+        if self._machine_id is None:
+            self._machine_id = self._get_machine_id()
+        return self._machine_id
+
+    @machine_id.setter
+    def machine_id(self, value):
+        self._machine_id = value
+
+    @property
+    def key(self):
+        if self._key is None:
+            self._key = self._derive_key_from_machine_id(self.machine_id)
+        return self._key
+
+    @key.setter
+    def key(self, value):
+        self._key = value
     
     def _get_machine_id(self):
         """Generate unique machine ID from hardware identifiers"""
@@ -217,7 +306,7 @@ class HardwareEncryption:
         
         data_bytes = data.encode('utf-8')
         
-        cipher = AES.new(self.key, AES.MODE_GCM)
+        cipher = AES.new(self.data_key or self.key, AES.MODE_GCM)
         nonce = cipher.nonce
         
         ciphertext, tag = cipher.encrypt_and_digest(data_bytes)
@@ -227,12 +316,26 @@ class HardwareEncryption:
             'tag': base64.b64encode(tag).decode('utf-8'),
             'ciphertext': base64.b64encode(ciphertext).decode('utf-8')
         }
+        if self.data_key:
+            encrypted_package['scheme'] = VAULT_SCHEME
         
         return encrypted_package
     
     def decrypt_data(self, encrypted_package):
         """Decrypt data using hardware-based key"""
         nonce, tag, ciphertext = _decode_encrypted_package(encrypted_package)
+        if encrypted_package.get('scheme') == VAULT_SCHEME:
+            if not self.data_key:
+                raise HardwareDecryptionError("This data needs the vault key, which is not open.")
+            try:
+                cipher = AES.new(self.data_key, AES.MODE_GCM, nonce=nonce)
+                data_string = cipher.decrypt_and_verify(ciphertext, tag).decode('utf-8')
+            except Exception as exc:
+                raise HardwareDecryptionError("The vault key did not authenticate the data.") from exc
+            try:
+                return json.loads(data_string)
+            except Exception:
+                return data_string
 
         def _decrypt_with_key(key):
             cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
@@ -280,7 +383,7 @@ class HardwareEncryption:
 class PasswordEncryption:
     """Password-based encryption for portable account data"""
     
-    def __init__(self, password, salt=None):
+    def __init__(self, password, salt=None, kdf=KDF_PBKDF2):
         if salt is None:
             self.salt = get_random_bytes(32)
         else:
@@ -288,10 +391,15 @@ class PasswordEncryption:
                 self.salt = base64.b64decode(salt)
             else:
                 self.salt = salt
-        
+        if kdf not in (KDF_PBKDF2, KDF_SCRYPT):
+            raise ValueError(f"Unknown key derivation: {kdf}")
+        self.kdf = kdf
+
         self.key = self._derive_key_from_password(password)
         self._legacy_key = self.key
-        if isinstance(password, str):
+        if kdf == KDF_SCRYPT:
+            self._legacy_key = None
+        elif isinstance(password, str):
             try:
                 legacy_bytes = password.encode('latin-1')
             except UnicodeEncodeError:
@@ -303,6 +411,8 @@ class PasswordEncryption:
     def _derive_key_from_password(self, password):
         # Pass explicit bytes so Unicode passwords do not use the library's Latin-1 default.
         password_bytes = password.encode('utf-8') if isinstance(password, str) else password
+        if self.kdf == KDF_SCRYPT:
+            return scrypt_key(password_bytes, self.salt)
         key = PBKDF2(password_bytes, self.salt, dkLen=32, count=100000)
         return key
     
@@ -324,6 +434,7 @@ class PasswordEncryption:
         
         encrypted_package = {
             'password_encoding': 'utf-8',
+            'kdf': self.kdf,
             'nonce': base64.b64encode(nonce).decode('utf-8'),
             'tag': base64.b64encode(tag).decode('utf-8'),
             'ciphertext': base64.b64encode(ciphertext).decode('utf-8')
@@ -338,6 +449,8 @@ class PasswordEncryption:
             encoding = encrypted_package.get('password_encoding')
             if encoding not in (None, 'utf-8'):
                 raise ValueError('Unsupported password encoding')
+            if encrypted_package.get('kdf', KDF_PBKDF2) != self.kdf:
+                raise ValueError('The data was sealed with another key derivation')
             key = self.key if encoding == 'utf-8' else self._legacy_key
             if key is None:
                 raise ValueError('Password cannot unlock legacy data')
@@ -403,6 +516,14 @@ class EncryptionConfig:
     def get_salt(self):
         """Get stored salt for password encryption"""
         return self.config.get('salt', None)
+
+    def get_kdf(self):
+        return self.config.get('kdf', KDF_PBKDF2)
+
+    def get_vault(self):
+        """The Windows-protected vault's sealed keys ({"dpapi": b64, "recovery": {...}}), or None."""
+        vault = self.config.get('vault')
+        return vault if isinstance(vault, dict) and vault.get('dpapi') else None
     
     def enable_hardware_encryption(self):
         """Enable hardware-based encryption"""
@@ -411,11 +532,20 @@ class EncryptionConfig:
         self.config['setup_completed'] = True
         self.save_config()
     
-    def enable_password_encryption(self, salt):
+    def enable_password_encryption(self, salt, kdf=KDF_SCRYPT):
         """Enable password-based encryption"""
         self.config['encryption_enabled'] = True
         self.config['encryption_method'] = 'password'
         self.config['salt'] = salt
+        self.config['kdf'] = kdf
+        self.config.pop('vault', None)
+        self.config['setup_completed'] = True
+        self.save_config()
+
+    def enable_vault(self, dpapi_b64: str, recovery: dict):
+        self.config['encryption_enabled'] = True
+        self.config['encryption_method'] = 'hardware'
+        self.config['vault'] = {'dpapi': dpapi_b64, 'recovery': recovery}
         self.config['setup_completed'] = True
         self.save_config()
     

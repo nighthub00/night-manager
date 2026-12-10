@@ -6,6 +6,7 @@ The v2.5.0 rewrite is finally complete.
 from __future__ import annotations
 
 import collections
+import copy
 import ctypes
 from ctypes import wintypes
 import hashlib
@@ -66,6 +67,7 @@ from classes import (
     RobloxAccountManager,
 )
 from classes.account_manager import (
+    VaultLockedError,
     cleanup_stale_login_profiles,
     recover_interrupted_encryption_switch,
 )
@@ -114,6 +116,8 @@ import features.activity_log as activity_log_mod
 import features.keep_awake as keep_awake_mod
 import features.outage as outage_mod
 import features.roblox_leftovers as roblox_leftovers_mod
+import features.sessions as sessions_mod
+import features.vault_throttle as vault_throttle_mod
 import features.themes as themes_mod
 
 
@@ -4946,6 +4950,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             on_change=self._on_sett_tray,
         )
         f.addWidget(self._sett_tray_chk)
+        f.addWidget(_chk(
+            "streamer_mode", "Streamer Mode",
+            "Show \"Account 1\", \"Account 2\" ... instead of account names, and no avatars,\n"
+            "in the account list and on client cards. The console still shows names.",
+            on_change=lambda _value: self._on_streamer_mode(),
+        ))
 
         f.addWidget(_sec("LAUNCH"))
         self._sett_confirm_chk = _chk(
@@ -5837,7 +5847,26 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             "You will need to re-import your accounts after switching."
         )
         _enc_btn.clicked.connect(self._on_sett_switch_encryption)
-        f.addWidget(_enc_btn)
+        vault_row = QHBoxLayout()
+        vault_row.addWidget(_enc_btn)
+        self._vault_btn = QPushButton("")
+        self._vault_btn.clicked.connect(self._on_vault_button)
+        vault_row.addWidget(self._vault_btn)
+        vault_row.addStretch(1)
+        f.addLayout(vault_row)
+        self._vault_note = QLabel("")
+        self._vault_note.setWordWrap(True)
+        self._vault_note.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        f.addWidget(self._vault_note)
+        self._update_vault_controls()
+
+        f.addWidget(_sec("SIGN-INS"))
+        f.addWidget(_chk(
+            "refresh_sessions_enabled", "Refresh sessions every 3 days",
+            "Gets each signed-in account a new Roblox session every 3 days, so its cookie\n"
+            "doesn't run out. Accounts with a client running are skipped.\n"
+            "A refresh ends any copy of the old cookie you exported or shared.",
+        ))
 
         f.addWidget(_sec("DATA"))
         backup_row = QHBoxLayout()
@@ -5852,6 +5881,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         _backup_import.setToolTip("Add the accounts from a NIGHT MANAGER backup file.")
         _backup_import.clicked.connect(self._on_backup_import)
         backup_row.addWidget(_backup_import)
+        _backup_auto = QPushButton("Automatic Backups...")
+        _backup_auto.setToolTip("A password-locked backup every day or week, into a folder you pick.")
+        _backup_auto.clicked.connect(self._show_auto_backup_dialog)
+        backup_row.addWidget(_backup_auto)
         backup_row.addStretch(1)
         f.addLayout(backup_row)
         _wipe_btn = QPushButton("Wipe All Data")
@@ -7789,6 +7822,339 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             lambda result: self._bridge.chromium_done.emit(result),
         )
 
+    # Tier 2: streamer mode, vault, sign-ins, automatic backups
+
+    def _display_name(self, username: str) -> str:
+        if not actions.get_ui_setting("streamer_mode", False):
+            return username
+        names = list(self.manager.accounts)
+        return f"Account {names.index(username) + 1}" if username in names else "Account"
+
+    def _on_streamer_mode(self) -> None:
+        self._refresh_account_list()   # reloads avatars when streamer mode goes off
+        if self._latest_clients:
+            self._on_clients_update(self._latest_clients)
+
+    def _update_vault_controls(self) -> None:
+        if not hasattr(self, "_vault_btn"):
+            return
+        method = self.manager.get_encryption_method()
+        if self.manager.vault_enabled():
+            self._vault_btn.setText("New Recovery Code...")
+            self._vault_btn.setEnabled(True)
+            self._vault_note.setText(
+                "Windows vault on: the account key is sealed by Windows for this Windows account. "
+                "If Windows can't open it (new install, profile reset), the recovery code does."
+            )
+        elif method == "hardware":
+            self._vault_btn.setText("Protect with Windows...")
+            self._vault_btn.setEnabled(True)
+            self._vault_note.setText(
+                "Hardware encryption derives its key from this PC's hardware IDs, which aren't secret. "
+                "The Windows vault seals a random key with your Windows sign-in instead."
+            )
+        else:
+            self._vault_btn.setText("Protect with Windows...")
+            self._vault_btn.setEnabled(False)
+            self._vault_note.setText(
+                "The Windows vault replaces Hardware encryption. Password encryption already uses "
+                "scrypt (older password data is upgraded at the next unlock)."
+            )
+
+    def _show_recovery_code(self, code: str, title: str) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        lay = QVBoxLayout(dialog)
+        intro = QLabel(
+            "Save this recovery code somewhere safe, away from this PC (a password manager, or on "
+            "paper). It opens your accounts if Windows can't, for example after reinstalling "
+            "Windows. It is shown only now and is not stored anywhere."
+        )
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        field = QLineEdit(code)
+        field.setReadOnly(True)
+        field.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        field.setStyleSheet("font-family: Consolas, 'Cascadia Mono'; font-size: 18px; padding: 8px;")
+        lay.addWidget(field)
+        row = QHBoxLayout()
+        copy_btn = QPushButton("Copy")
+        copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(code))
+        row.addWidget(copy_btn)
+
+        def _save():
+            path, _ = QFileDialog.getSaveFileName(dialog, "Save Recovery Code", "NIGHT MANAGER recovery code.txt", "Text (*.txt)")
+            if path:
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(f"NIGHT MANAGER vault recovery code\n{code}\n")
+        save_btn = QPushButton("Save as File...")
+        save_btn.clicked.connect(_save)
+        row.addWidget(save_btn)
+        row.addStretch(1)
+        lay.addLayout(row)
+        saved = QCheckBox("I saved the recovery code")
+        lay.addWidget(saved)
+        done = QPushButton("Done")
+        done.setObjectName("primary")
+        done.setEnabled(False)
+        saved.toggled.connect(done.setEnabled)
+        done.clicked.connect(dialog.accept)
+        lay.addWidget(done)
+        dialog.exec()
+
+    def _on_vault_button(self) -> None:
+        if self.manager.vault_enabled():
+            if QMessageBox.question(
+                self, "New Recovery Code",
+                "Make a new recovery code? The old one stops working.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            ) != QMessageBox.StandardButton.Yes:
+                return
+            try:
+                code = self.manager.new_vault_recovery_code()
+            except Exception as exc:
+                _show_error(self, "Recovery Code", f"No new code was made:\n{exc}")
+                return
+            self._show_recovery_code(code, "New Recovery Code")
+            return
+        if QMessageBox.question(
+            self, "Protect with Windows",
+            "Move your accounts into the Windows vault?\n\n"
+            "A random key seals them, and Windows keeps that key for your Windows account only. "
+            "You get a recovery code for when Windows can't open it (for example after "
+            "reinstalling Windows).\n\nThe current files are copied first and put back if "
+            "anything fails.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            code = self.manager.upgrade_to_vault()
+        except Exception as exc:
+            _show_error(self, "Windows Vault", f"The accounts were not moved; nothing changed.\n\n{exc}")
+            return
+        activity_log_mod.record("standing", "", "accounts moved to the Windows vault")
+        self._update_encryption_badge()
+        self._update_vault_controls()
+        self._show_recovery_code(code, "Windows Vault On")
+
+    def _on_security_checkup(self, username: str) -> None:
+        data = self.manager.accounts.get(username) or {}
+        cookie, user_id = data.get("cookie", ""), str(data.get("user_id", "") or "")
+        if not cookie or not user_id:
+            _show_error(self, "Security Checkup", "This account has no saved sign-in or user ID.")
+            return
+        print(f"[INFO] Security checkup for {username}...")
+
+        def _work():
+            result = sessions_mod.security_checkup(cookie, user_id)
+            QTimer.singleShot(0, self, lambda: self._show_checkup(username, result))
+
+        threading.Thread(target=_work, daemon=True, name="SecurityCheckup").start()
+
+    def _show_checkup(self, username: str, result: dict) -> None:
+        labels = {
+            "two_step": ("2-step verification", "https://www.roblox.com/my/account#!/security"),
+            "email": ("Verified email", "https://www.roblox.com/my/account#!/info"),
+            "phone": ("Verified phone", "https://www.roblox.com/my/account#!/info"),
+            "pin": ("Account PIN", "https://www.roblox.com/my/account#!/parental-controls"),
+        }
+        marks = {sessions_mod.OK: "OK", sessions_mod.MISSING: "Missing", sessions_mod.UNKNOWN: "Unknown"}
+        lines = []
+        for key, (label, _url) in labels.items():
+            state, detail = result.get(key, (sessions_mod.UNKNOWN, ""))
+            lines.append(f"{label}: {marks[state]}" + (f" ({detail})" if detail else ""))
+        missing = [k for k, v in result.items() if v[0] == sessions_mod.MISSING]
+        text = "\n".join(lines)
+        if missing:
+            text += ("\n\nRecovery needs a verified email plus a phone (or a passkey). Fix what is "
+                     "missing on roblox.com while signed in as this account.")
+        box = QMessageBox(self)
+        box.setWindowTitle(f"Security Checkup: {self._display_name(username)}")
+        box.setText(text)
+        box.exec()
+
+    def _on_sign_out_others(self, username: str) -> None:
+        running = {c.get("username") for c in self._latest_clients if c.get("username")}
+        if username in running:
+            _show_error(self, "Client Running", "Close this account's Roblox client first: signing out "
+                                               "other sessions would end its game too.")
+            return
+        if QMessageBox.question(
+            self, "Sign Out Other Sessions",
+            f"End every other sign-in of {self._display_name(username)}: web browsers, other tools "
+            "and any cookie you exported or shared?\n\nNIGHT MANAGER gets a new sign-in and keeps working.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+
+        def _work():
+            result = sessions_mod.sign_out_other_sessions(self.manager, username)
+            QTimer.singleShot(0, self, lambda: (
+                _show_info(self, "Other Sessions Signed Out", result.message) if result
+                else _show_error(self, result.title or "Not Signed Out", result.message)
+            ))
+            activity_log_mod.record("signin", username, "other sessions signed out" if result else result.message)
+
+        threading.Thread(target=_work, daemon=True, name="SignOutOthers").start()
+
+    def _refresh_sessions_tick(self, settings: dict, now: float) -> None:
+        if not settings.get("refresh_sessions_enabled", False):
+            return
+        if now - getattr(self, "_last_session_refresh", 0.0) < 300:
+            return
+        self._last_session_refresh = now
+        running = {c.get("username") for c in self._latest_clients if c.get("username")}
+        due = sessions_mod.due_for_refresh(self.manager, running, now)
+        if not due:
+            return
+        username = due[0]    # one account per 5 minutes, never a burst
+
+        def _work():
+            result = sessions_mod.sign_out_other_sessions(self.manager, username)
+            if result:
+                print(f"[INFO] Refreshed {username}'s Roblox session")
+            else:
+                print(f"[WARNING] Session refresh for {username}: {result.message}")
+                activity_log_mod.record("signin", username, f"session refresh: {result.message}")
+
+        threading.Thread(target=_work, daemon=True, name="SessionRefresh").start()
+
+    def _auto_backup_tick(self, settings: dict) -> None:
+        if not backup_mod.auto_due(settings) or getattr(self, "_auto_backup_running", False):
+            return
+        password = str(self.manager.get_secure_setting("auto_backup_password", "") or "")
+        if not password:
+            return
+        self._auto_backup_running = True
+        actions.save_ui_setting("auto_backup_last", time.time())
+        folder = str(settings.get("auto_backup_folder", ""))
+        keep = int(settings.get("auto_backup_keep", 7) or 7)
+        with self.manager._accounts_lock:
+            accounts = copy.deepcopy(self.manager.accounts)
+
+        def _work():
+            try:
+                result = backup_mod.run_auto(folder, accounts, password, keep)
+                print(("[INFO] Automatic backup: " if result else "[WARNING] Automatic backup failed: ") + result.message)
+            finally:
+                self._auto_backup_running = False
+
+        threading.Thread(target=_work, daemon=True, name="AutoBackup").start()
+
+    def _show_auto_backup_dialog(self) -> None:
+        S = actions.load_ui_settings()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Automatic Backups")
+        dialog.resize(520, 0)
+        lay = QVBoxLayout(dialog)
+        note = QLabel(
+            "Saves a password-locked backup (the same kind as Export Backup) every day or week into "
+            "the folder below and keeps the newest ones. A backup opens on any PC with its password."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        lay.addWidget(note)
+        enabled = QCheckBox("Back up automatically")
+        enabled.setChecked(bool(S.get("auto_backup_enabled", False)))
+        lay.addWidget(enabled)
+        folder_row = QHBoxLayout()
+        folder = QLineEdit(str(S.get("auto_backup_folder", "") or ""))
+        folder.setPlaceholderText("Folder (another drive or a synced folder is best)")
+        folder_row.addWidget(folder, 1)
+        browse = QPushButton("Browse...")
+        browse.clicked.connect(lambda: folder.setText(
+            QFileDialog.getExistingDirectory(dialog, "Backup Folder", folder.text()) or folder.text()
+        ))
+        folder_row.addWidget(browse)
+        lay.addLayout(folder_row)
+        options = QHBoxLayout()
+        every = QComboBox()
+        every.addItem("Every day", "daily")
+        every.addItem("Every week", "weekly")
+        every.setCurrentIndex(1 if S.get("auto_backup_every") == "weekly" else 0)
+        options.addWidget(every)
+        options.addWidget(QLabel("Keep"))
+        keep = QSpinBox()
+        keep.setRange(1, 60)
+        keep.setValue(int(S.get("auto_backup_keep", 7) or 7))
+        options.addWidget(keep)
+        options.addStretch(1)
+        lay.addLayout(options)
+        has_password = bool(self.manager.get_secure_setting("auto_backup_password", ""))
+        password = QLineEdit()
+        password.setEchoMode(QLineEdit.EchoMode.Password)
+        password.setPlaceholderText(
+            "Backup password set (type to change it)" if has_password else "Backup password (at least 8 characters)"
+        )
+        lay.addWidget(password)
+        status = QLabel("")
+        status.setWordWrap(True)
+        status.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        last = float(S.get("auto_backup_last", 0) or 0)
+        if last:
+            status.setText("Last backup: " + time.strftime("%d %b %Y %H:%M", time.localtime(last)))
+        lay.addWidget(status)
+
+        def _save() -> bool:
+            typed = password.text()
+            if typed and len(typed) < 8:
+                status.setText("The password needs at least 8 characters.")
+                return False
+            if enabled.isChecked():
+                if not folder.text().strip() or not os.path.isdir(folder.text().strip()):
+                    status.setText("Pick a folder that exists.")
+                    return False
+                if not typed and not self.manager.get_secure_setting("auto_backup_password", ""):
+                    status.setText("Set a backup password first.")
+                    return False
+            if typed:
+                result = self.manager.set_secure_setting("auto_backup_password", typed)
+                if not result:
+                    status.setText(result.message)
+                    return False
+                password.clear()
+                password.setPlaceholderText("Backup password set (type to change it)")
+            actions.save_ui_setting("auto_backup_folder", folder.text().strip())
+            actions.save_ui_setting("auto_backup_every", every.currentData())
+            actions.save_ui_setting("auto_backup_keep", keep.value())
+            actions.save_ui_setting("auto_backup_enabled", enabled.isChecked())
+            return True
+
+        def _now():
+            if not _save():
+                return
+            secret = str(self.manager.get_secure_setting("auto_backup_password", "") or "")
+            if not secret:
+                status.setText("Set a backup password first.")
+                return
+            with self.manager._accounts_lock:
+                accounts = copy.deepcopy(self.manager.accounts)
+            result = backup_mod.run_auto(folder.text().strip(), accounts, secret, keep.value())
+            if result:
+                actions.save_ui_setting("auto_backup_last", time.time())
+            status.setText(result.message)
+
+        def _test():
+            secret = str(self.manager.get_secure_setting("auto_backup_password", "") or "")
+            result = backup_mod.test_restore(folder.text().strip(), secret)
+            status.setText(("Test restore OK: " if result else "Test restore failed: ") + result.message)
+
+        buttons = QHBoxLayout()
+        now_btn = QPushButton("Back Up Now")
+        now_btn.clicked.connect(_now)
+        buttons.addWidget(now_btn)
+        test_btn = QPushButton("Test Restore")
+        test_btn.setToolTip("Opens the newest automatic backup with the saved password; nothing is imported.")
+        test_btn.clicked.connect(_test)
+        buttons.addWidget(test_btn)
+        buttons.addStretch(1)
+        save_btn = QPushButton("Save")
+        save_btn.setObjectName("primary")
+        save_btn.clicked.connect(lambda: _save() and dialog.accept())
+        buttons.addWidget(save_btn)
+        lay.addLayout(buttons)
+        dialog.exec()
+
     def _on_sett_switch_encryption(self):
         method_labels = {"hardware": "Hardware", "password": "Password", "none": "No Encryption"}
         current_method = self.manager.get_encryption_method() or "none"
@@ -7854,6 +8220,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             return
 
         self._update_encryption_badge()
+        self._update_vault_controls()
         _show_info(
             self, "Encryption Switched",
             f"Encryption method switched to {method_labels[new_method]}.",
@@ -8976,7 +9343,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 bad_lbl = self._create_invalid_badge(av_container)
                 self._invalid_badges[username] = bad_lbl
 
-            name_lbl = QLabel(username)
+            name_lbl = QLabel(self._display_name(username))
             name_lbl.setObjectName("accountName")
             name_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
             if flagged:
@@ -9220,6 +9587,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     def _on_avatar_ready(self, username: str, img_bytes: object):
         # Convert byte to circular pixmap
+        if actions.get_ui_setting("streamer_mode", False):
+            return
         try:
             pix = self._make_circular_pixmap(bytes(img_bytes), avatars.AVATAR_SIZE)
             if pix.isNull():
@@ -9328,6 +9697,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             "not encrypted": (DANGER, DANGER_SOFT),
         }
         fg, _bg = palette.get(label.lower(), (MUTED, INPUT))
+        if label.lower() == "hardware encrypted" and self.manager.vault_enabled():
+            label = "Windows vault"
         # A quiet status line, not a badge: the dot carries the colour.
         self._enc_label.setTextFormat(Qt.TextFormat.RichText)
         self._enc_label.setText(f"<span style='color:{fg}'>●</span>&nbsp;&nbsp;{label}")
@@ -9879,6 +10250,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if now - self._last_signin_check >= 6 * 3600:
             self._start_cookie_validator()
         self._night_report_tick(settings)
+        self._refresh_sessions_tick(settings, now)
+        self._auto_backup_tick(settings)
         shutdown_at = float(settings.get("auto_shutdown_at", 0) or 0)
         if shutdown_at and now >= shutdown_at:
             actions.save_ui_setting("auto_shutdown_at", 0)
@@ -9918,8 +10291,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 card.focus_requested.connect(self._focus_client)
                 self._client_cards[key] = card
                 changed = True
+            shown = snapshot
+            if snapshot.get("username") and actions.get_ui_setting("streamer_mode", False):
+                shown = dict(snapshot, username=self._display_name(snapshot["username"]))
             card.update_from(
-                snapshot,
+                shown,
                 self._game_names.get(str(snapshot.get("place_id") or ""), ""),
                 client_limits_mod.applied_of(key),
             )
@@ -12130,10 +12506,19 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         )
 
         menu.addSeparator()
+        act_checkup = menu.addAction("Security Checkup")
+        act_checkup.setEnabled(not is_multi)
+        act_signout = menu.addAction("Sign Out Other Sessions...")
+        act_signout.setEnabled(not is_multi)
+        menu.addSeparator()
         act_remove = menu.addAction("Remove Account")
 
         chosen = menu.exec(self._account_list.mapToGlobal(pos))
-        if chosen == act_join:
+        if chosen == act_checkup:
+            self._on_security_checkup(username)
+        elif chosen == act_signout:
+            self._on_sign_out_others(username)
+        elif chosen == act_join:
             self._on_join_place()
         elif chosen == act_note:
             self._on_edit_note()
@@ -13544,8 +13929,17 @@ def main(icon_path: str | None = None) -> int:
         )
         return 1
 
+    recovery_code = None
     for attempt in range(_PASSWORD_ATTEMPTS):
         if password_required:
+            wait = vault_throttle_mod.wait_seconds()
+            if wait:
+                _show_error(
+                    None, "Too Many Wrong Passwords",
+                    f"Too many wrong passwords in a row. Try again in {wait} s.\n\n"
+                    "Error code: ACCOUNT_PASSWORD_THROTTLED",
+                )
+                return 1
             dlg = _PasswordDialog()
             if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.password_value:
                 _show_error(None, "Error", "Password is required.")
@@ -13553,10 +13947,45 @@ def main(icon_path: str | None = None) -> int:
             password = dlg.password_value
         try:
             diagnostics.set_startup_stage("initializing account manager")
-            manager = RobloxAccountManager(password=password)
+            manager = RobloxAccountManager(password=password, recovery_code=recovery_code)
+            if password_required:
+                wrong = vault_throttle_mod.note_success()
+                if wrong:
+                    print(f"[WARNING] {wrong} wrong password tr{'y' if wrong == 1 else 'ies'} since the last unlock")
+                    _show_info(
+                        None, "Wrong Passwords Since Last Unlock",
+                        f"Someone typed a wrong master password {wrong} time(s) since the last unlock.",
+                    )
             break
+        except VaultLockedError as exc:
+            print(f"[WARNING] VAULT_LOCKED: {exc}")
+            code, ok = QInputDialog.getText(
+                None, "Recovery Code",
+                "Windows couldn't open NIGHT MANAGER's vault on this Windows account\n"
+                "(for example after Windows was reinstalled or the profile was reset).\n\n"
+                "Enter the recovery code you saved when you turned the vault on:"
+                + ("\n\nThat code didn't open the vault." if recovery_code else ""),
+            )
+            if not ok or not code.strip():
+                _show_error(
+                    None, "Vault Locked",
+                    "The accounts stay locked without the recovery code. The files were not changed.\n\n"
+                    "Error code: VAULT_LOCKED",
+                )
+                return 1
+            recovery_code = code
+            continue
         except AccountPasswordError as exc:
             print(f"[ERROR] ACCOUNT_PASSWORD_INVALID: {exc}")
+            vault_throttle_mod.note_fail()
+            if vault_throttle_mod.wait_seconds():
+                _show_error(
+                    None, "Invalid Password",
+                    "The password could not unlock the encrypted account data.\n\n"
+                    f"Too many wrong tries: wait {vault_throttle_mod.wait_seconds()} s before the next one.\n\n"
+                    "Error code: ACCOUNT_PASSWORD_INVALID",
+                )
+                return 1
             remaining = _PASSWORD_ATTEMPTS - attempt - 1
             _show_error(
                 None,
@@ -13620,6 +14049,14 @@ def main(icon_path: str | None = None) -> int:
                 f"Details were saved to:\n{crash_path}",
             )
             return 1
+    else:
+        # Only recovery-code tries can run the loop out without returning.
+        _show_error(
+            None, "Vault Locked",
+            "None of the recovery codes opened the vault. The files were not changed.\n\n"
+            "Error code: VAULT_LOCKED",
+        )
+        return 1
 
     if not icon_path or not os.path.exists(icon_path):
         icon_path = os.path.join(get_data_dir(), "icon.ico")

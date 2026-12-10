@@ -11,7 +11,9 @@ free resizing (`features/free_resize.py`), Discord alerts and rich presence, the
 policy, Roblox update checks, performance profiles and the release-signing scheme; and, from
 1.3.0, the disconnect-reason table (`features/disconnect_reasons.py`), outage handling
 (`features/outage.py`), account standing (`features/account_standing.py`) and the Roblox
-leftovers sweep (`features/roblox_leftovers.py`).
+leftovers sweep (`features/roblox_leftovers.py`); and, from 1.4.0, the Windows-protected vault
+with its recovery code (`classes/encryption.py`), session refresh and the security checkup
+(`features/sessions.py`) and unlock throttling (`features/vault_throttle.py`).
 
 ```
 MIT License

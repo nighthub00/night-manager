@@ -96,3 +96,58 @@ def merge(manager, accounts: dict, replace: bool = False) -> tuple[int, int]:
         if added:
             manager.save_accounts()
     return added, skipped
+
+
+# Automatic backups: a password-locked backup every day or week into a folder the user picked,
+# keeping the newest few. The backup password lives with the encrypted account data.
+
+AUTO_PREFIX = "NightManager-auto-"
+EVERY_SECONDS = {"daily": 86400, "weekly": 7 * 86400}
+
+
+def auto_backups(folder: str) -> list[str]:
+    """Automatic backups in `folder`, newest first."""
+    try:
+        names = [n for n in os.listdir(folder) if n.startswith(AUTO_PREFIX) and n.endswith(EXTENSION)]
+    except OSError:
+        return []
+    return [os.path.join(folder, n) for n in sorted(names, reverse=True)]
+
+
+def auto_due(settings: dict, now: float | None = None) -> bool:
+    if not settings.get("auto_backup_enabled") or not settings.get("auto_backup_folder"):
+        return False
+    every = EVERY_SECONDS.get(str(settings.get("auto_backup_every", "daily")), 86400)
+    now = time.time() if now is None else now
+    return now - float(settings.get("auto_backup_last", 0) or 0) >= every
+
+
+def run_auto(folder: str, accounts: dict, password: str, keep: int = 7) -> OperationResult:
+    if not folder or not os.path.isdir(folder):
+        return OperationResult.failure("BACKUP_FOLDER_MISSING", "Backup Folder Missing",
+                                       "The automatic backup folder doesn't exist.")
+    if not accounts:
+        return OperationResult.success("No accounts to back up.")
+    path = os.path.join(folder, AUTO_PREFIX + time.strftime("%Y%m%d-%H%M%S") + EXTENSION)
+    result = export(path, accounts, password)
+    if not result:
+        return result
+    for old in auto_backups(folder)[max(1, int(keep)):]:
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+    return OperationResult.success(f"Backed up {len(accounts)} account(s) to {os.path.basename(path)}.", data=path)
+
+
+def test_restore(folder: str, password: str) -> OperationResult:
+    """Opens the newest automatic backup (nothing is imported) and says how many accounts it holds."""
+    backups = auto_backups(folder)
+    if not backups:
+        return OperationResult.failure("BACKUP_NONE", "No Backups Yet", "There is no automatic backup in that folder yet.")
+    result = read(backups[0], password)
+    if not result:
+        return result
+    return OperationResult.success(
+        f"{os.path.basename(backups[0])} opens and holds {len(result.data)} account(s).", data=backups[0],
+    )

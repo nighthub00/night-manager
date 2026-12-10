@@ -10,15 +10,25 @@ import tempfile
 import shutil
 import traceback
 import threading
+import base64
 import requests
 
 from .encryption import (
+    KDF_PBKDF2,
+    KDF_SCRYPT,
     EncryptedDataError,
     EncryptionConfig,
     HardwareDecryptionError,
     HardwareEncryption,
     PasswordDecryptionError,
     PasswordEncryption,
+    VaultKeyError,
+    dpapi_protect,
+    dpapi_unprotect,
+    get_random_bytes,
+    new_recovery_code,
+    open_with_recovery_code,
+    seal_with_recovery_code,
 )
 from .operation_result import OperationResult, unexpected_result
 from .roblox_api import RobloxAPI, set_cookie_rotation_sink
@@ -35,6 +45,10 @@ class AccountPasswordError(AccountManagerStartupError):
     pass
 
 class HardwareAccountDecryptionError(AccountManagerStartupError):
+    pass
+
+class VaultLockedError(AccountManagerStartupError):
+    """Windows could not open the vault key: the recovery code is needed."""
     pass
 
 class AccountDataError(AccountManagerStartupError):
@@ -96,7 +110,7 @@ def cleanup_stale_login_profiles():
 
 class RobloxAccountManager:
 
-    def __init__(self, password=None):
+    def __init__(self, password=None, recovery_code=None):
         self.data_folder = get_data_dir()
         if not os.path.exists(self.data_folder):
             os.makedirs(self.data_folder)
@@ -115,7 +129,9 @@ class RobloxAccountManager:
         if self.encryption_config.is_encryption_enabled():
             method = self.encryption_config.get_encryption_method()
             if method == 'hardware':
-                self.encryptor = HardwareEncryption()
+                vault = self.encryption_config.get_vault()
+                data_key = self._open_vault(vault, recovery_code) if vault else None
+                self.encryptor = HardwareEncryption(data_key)
             elif method == 'password':
                 if password is None:
                     raise PasswordRequiredError(
@@ -127,7 +143,9 @@ class RobloxAccountManager:
                         "Password encryption is enabled, but its salt is missing."
                     )
                 try:
-                    self.encryptor = PasswordEncryption(password, salt)
+                    self.encryptor = PasswordEncryption(
+                        password, salt, kdf=self.encryption_config.get_kdf(),
+                    )
                 except Exception as exc:
                     raise AccountDataError(
                         "The password encryption configuration is invalid."
@@ -136,6 +154,145 @@ class RobloxAccountManager:
         self.accounts = self.load_accounts()
         self.temp_profile_dir = None
         set_cookie_rotation_sink(self._on_cookie_rotated)
+        self._after_unlock(password)
+
+    # The vault
+
+    def _open_vault(self, vault, recovery_code=None):
+        """The vault's data key: from Windows, or from the recovery code (then sealed again
+        for this Windows user once the accounts have opened)."""
+        try:
+            return dpapi_unprotect(base64.b64decode(vault['dpapi'], validate=True))
+        except Exception as exc:
+            if not recovery_code:
+                raise VaultLockedError(
+                    "Windows could not open the vault key on this account."
+                ) from exc
+        try:
+            key = open_with_recovery_code(vault.get('recovery') or {}, recovery_code)
+        except VaultKeyError as exc:
+            raise VaultLockedError("The recovery code did not open the vault.") from exc
+        self._reseal_vault_key = key
+        return key
+
+    def _after_unlock(self, password):
+        """Housekeeping once the accounts are open; never stops the app from starting."""
+        key = getattr(self, '_reseal_vault_key', None)
+        if key:
+            self._reseal_vault_key = None
+            try:
+                vault = dict(self.encryption_config.get_vault() or {})
+                vault['dpapi'] = base64.b64encode(dpapi_protect(key)).decode('ascii')
+                self.encryption_config.config['vault'] = vault
+                self.encryption_config.save_config()
+                print("[SUCCESS] The vault opened with the recovery code and is sealed for this Windows account again")
+            except Exception as exc:
+                print(f"[WARNING] Could not seal the vault key for this Windows account: {exc}")
+        if (
+            password is not None
+            and self.encryption_config.get_encryption_method() == 'password'
+            and self.encryption_config.get_kdf() == KDF_PBKDF2
+        ):
+            try:
+                self.upgrade_password_kdf(password)
+            except Exception as exc:
+                print(f"[WARNING] Password protection upgrade skipped: {type(exc).__name__}: {exc}")
+
+    def vault_enabled(self) -> bool:
+        return (
+            self.encryption_config.get_encryption_method() == 'hardware'
+            and self.encryption_config.get_vault() is not None
+        )
+
+    def upgrade_password_kdf(self, password):
+        """Re-seals password-encrypted accounts with scrypt (same password, new salt)."""
+        def _apply():
+            encryptor = PasswordEncryption(password, None, kdf=KDF_SCRYPT)
+            self.encryption_config.enable_password_encryption(encryptor.get_salt_b64(), KDF_SCRYPT)
+            self.encryptor = encryptor
+        self._rekey('password-kdf', _apply)
+        print("[SUCCESS] Password protection upgraded to scrypt")
+
+    def upgrade_to_vault(self) -> str:
+        """Moves This-PC encryption to the Windows-protected vault. Returns the recovery code,
+        which is shown once and never stored."""
+        if self.get_encryption_method() != 'hardware':
+            raise ValueError("The vault replaces This-PC encryption; switch to it first.")
+        if self.vault_enabled():
+            raise ValueError("The vault is already on.")
+        key = get_random_bytes(32)
+        sealed = dpapi_protect(key)
+        if dpapi_unprotect(sealed) != key:
+            raise VaultKeyError("Windows did not give the vault key back unchanged.")
+        code = new_recovery_code()
+        recovery = seal_with_recovery_code(key, code)
+        if open_with_recovery_code(recovery, code) != key:
+            raise VaultKeyError("The recovery code did not open the vault key it sealed.")
+
+        def _apply():
+            self.encryption_config.enable_vault(base64.b64encode(sealed).decode('ascii'), recovery)
+            self.encryptor = HardwareEncryption(key)
+        self._rekey('vault', _apply)
+        print("[SUCCESS] Accounts moved to the Windows-protected vault")
+        return code
+
+    def new_vault_recovery_code(self) -> str:
+        """A new recovery code for the vault (the old one stops working)."""
+        if not self.vault_enabled() or not getattr(self.encryptor, 'data_key', None):
+            raise ValueError("The vault is not on.")
+        key = self.encryptor.data_key
+        code = new_recovery_code()
+        recovery = seal_with_recovery_code(key, code)
+        if open_with_recovery_code(recovery, code) != key:
+            raise VaultKeyError("The new recovery code did not open the vault key.")
+        with self._accounts_lock:
+            vault = dict(self.encryption_config.get_vault())
+            vault['recovery'] = recovery
+            self.encryption_config.config['vault'] = vault
+            self.encryption_config.save_config()
+        return code
+
+    def _verify_saved(self):
+        """Reads the account file back and checks it opens to the same accounts."""
+        with open(self.accounts_file, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        if data.get('encrypted'):
+            if not self.encryptor:
+                raise AccountDataError("The rewritten account file is encrypted, but no key is set.")
+            data = self.encryptor.decrypt_data(data.get('data'))
+        accounts = data.get('accounts') if isinstance(data, dict) and isinstance(data.get('accounts'), dict) else data
+        if not isinstance(accounts, dict) or set(accounts) != set(self.accounts):
+            raise AccountDataError("The rewritten account file does not hold the same accounts.")
+
+    def _rekey(self, label, apply):
+        """Rewrites the account file under a new key or method, with both files copied first:
+        anything failing (or the process dying) puts the old files back."""
+        with self._accounts_lock:
+            backup_dir = os.path.join(self.data_folder, _SWITCH_BACKUP_DIR)
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            os.makedirs(backup_dir)
+            for name in (_ACCOUNTS_FILE_NAME, _ENCRYPTION_CONFIG_NAME):
+                source = os.path.join(self.data_folder, name)
+                if os.path.exists(source):
+                    shutil.copy2(source, os.path.join(backup_dir, name))
+            with open(os.path.join(backup_dir, _SWITCH_BACKUP_COMPLETE), 'w', encoding='utf-8') as f:
+                f.write(label)
+
+            old_config = dict(self.encryption_config.config)
+            old_encryptor = self.encryptor
+            try:
+                apply()
+                self._save_accounts_unlocked()
+                self._verify_saved()
+            except BaseException:
+                self.encryptor = old_encryptor
+                self.encryption_config.config = old_config
+                try:
+                    recover_interrupted_encryption_switch(self.data_folder)
+                except Exception as exc:
+                    print(f"[ERROR] Could not roll back the encryption change: {exc}")
+                raise
+            shutil.rmtree(backup_dir, ignore_errors=True)
 
     def _on_cookie_rotated(self, old_cookie, new_cookie):
         # Roblox replaced an account's .ROBLOSECURITY: save the new one before the old one
@@ -1251,41 +1408,19 @@ class RobloxAccountManager:
         if new_method == 'password' and password is None:
             raise ValueError("Password must be provided for password encryption")
 
-        with self._accounts_lock:
-            # Copy both files first; recover_interrupted_encryption_switch() puts them
-            # back if this fails or the process dies before both writes finish.
-            backup_dir = os.path.join(self.data_folder, _SWITCH_BACKUP_DIR)
-            shutil.rmtree(backup_dir, ignore_errors=True)
-            os.makedirs(backup_dir)
-            for name in (_ACCOUNTS_FILE_NAME, _ENCRYPTION_CONFIG_NAME):
-                source = os.path.join(self.data_folder, name)
-                if os.path.exists(source):
-                    shutil.copy2(source, os.path.join(backup_dir, name))
-            with open(os.path.join(backup_dir, _SWITCH_BACKUP_COMPLETE), 'w', encoding='utf-8') as f:
-                f.write(current_method)
-
-            old_config = dict(self.encryption_config.config)
-            old_encryptor = self.encryptor
-            try:
-                self.encryption_config.reset_encryption()
-                if new_method == 'hardware':
-                    self.encryption_config.set_encryption_method('hardware')
-                    self.encryptor = HardwareEncryption()
-                elif new_method == 'password':
-                    encryptor = PasswordEncryption(password, salt)
-                    self.encryption_config.enable_password_encryption(encryptor.get_salt_b64())
-                    self.encryptor = encryptor
-                else:  # 'none'
-                    self.encryption_config.disable_encryption()
-                    self.encryptor = None
-                self._save_accounts_unlocked()
-            except BaseException:
-                self.encryptor = old_encryptor
-                self.encryption_config.config = old_config
-                try:
-                    recover_interrupted_encryption_switch(self.data_folder)
-                except Exception as exc:
-                    print(f"[ERROR] Could not roll back the encryption switch: {exc}")
-                raise
-            shutil.rmtree(backup_dir, ignore_errors=True)
+        def _apply():
+            self.encryption_config.reset_encryption()
+            if new_method == 'hardware':
+                self.encryption_config.set_encryption_method('hardware')
+                self.encryptor = HardwareEncryption()
+            elif new_method == 'password':
+                encryptor = PasswordEncryption(password, salt, kdf=KDF_SCRYPT)
+                self.encryption_config.enable_password_encryption(encryptor.get_salt_b64(), KDF_SCRYPT)
+                self.encryptor = encryptor
+            else:  # 'none'
+                self.encryption_config.disable_encryption()
+                self.encryptor = None
+        # Copies both files first; they are put back if this fails or the process dies
+        # before both writes finish (recover_interrupted_encryption_switch).
+        self._rekey(current_method, _apply)
         print(f"[SUCCESS] Switched to {new_method} encryption")
