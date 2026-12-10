@@ -1012,6 +1012,7 @@ def add_account_browser(manager, on_done: Callable[[bool, str], None] = lambda *
 
 # Anti-AFK
 _afk_thread: threading.Thread | None = None
+_afk_next_at: float = 0.0          # when the next Anti-AFK pass starts (0 = none planned)
 _afk_stop_event = threading.Event()
 _afk_trigger_event = threading.Event()
 _afk_key: str = "f13"
@@ -1505,6 +1506,13 @@ def start_anti_afk(key: str = "f13", press_count: int = 1, interval: int = 10,
     print("[Anti-AFK] Started")
 
 
+def anti_afk_next_at() -> float:
+    """When the next Anti-AFK pass starts, or 0 when Anti-AFK isn't running."""
+    if _afk_thread and _afk_thread.is_alive():
+        return _afk_next_at
+    return 0.0
+
+
 def stop_anti_afk() -> None:
     global _afk_thread
     if _afk_thread and _afk_thread.is_alive():
@@ -1524,12 +1532,13 @@ def trigger_anti_afk() -> bool:
 
 
 def _afk_worker():
-    global _afk_pass_active
+    global _afk_pass_active, _afk_next_at
     next_wait_seconds = max(60, _afk_interval * 60)
 
     while not _afk_stop_event.is_set(): # main loop
         try:
             total_seconds = next_wait_seconds
+            _afk_next_at = time.time() + total_seconds
             countdown_seconds = min(30, total_seconds)
             wait_seconds = max(0, total_seconds - countdown_seconds)
 

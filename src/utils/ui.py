@@ -37,16 +37,16 @@ import win32gui
 
 from PySide6.QtCore import (
     QByteArray, QEasingCurve, QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTime, QTimer, QUrl,
-    QVariantAnimation, Signal,
+    QModelIndex, QVariantAnimation, Signal,
 )
 from PySide6.QtGui import (
     QAction, QColor, QCursor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath,
     QImage, QImageReader, QKeySequence, QMovie, QPalette, QPixmap, QPolygon, QRegion, QShortcut,
-    QTextCharFormat,
+    QStandardItem, QStandardItemModel, QTextCharFormat,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
-    QColorDialog, QComboBox, QDialog, QFileDialog, QFrame, QGraphicsBlurEffect, QGraphicsPixmapItem, QGraphicsScene,
+    QColorDialog, QComboBox, QCompleter, QDialog, QFileDialog, QFrame, QGraphicsBlurEffect, QGraphicsPixmapItem, QGraphicsScene,
     QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLayout, QLineEdit, QTimeEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu,
     QMessageBox, QPushButton, QRadioButton, QScrollArea,
@@ -122,6 +122,12 @@ import features.cpu_topology as cpu_topology_mod
 import features.frame_timing as frame_timing_mod
 import features.tuner as tuner_mod
 import features.windows_check as windows_check_mod
+import features.cli as cli_mod
+import features.desktop_shortcuts as shortcuts_mod
+import features.memory_guard as memory_guard_mod
+import features.taskbar as taskbar_mod
+from utils.command_palette import CommandPalette, PaletteItem
+from utils.servers_page import ServersPage
 import features.vault_throttle as vault_throttle_mod
 import features.themes as themes_mod
 
@@ -410,6 +416,8 @@ class _Bridge(QObject):
     account_creator_done = Signal(bool, str) # (success, summary) from account creator
     account_creator_progress = Signal(object) # progress event dict from the Roblox app creator
     game_name_ready = Signal(str) # display text for current-place label
+    game_suggestions = Signal(str, object) # (query, games) for the Play box suggestions
+    ui_call = Signal(object) # a function to run on the UI thread
     launch_done = Signal(object) # OperationResult from any join/launch worker
     avatar_ready = Signal(str, object) # (username, image_bytes) from avatar worker
     rejoin_status = Signal(str, str) # (account, status_str) from rejoin worker
@@ -1714,6 +1722,13 @@ def _session_change(message) -> int:
         return 0
 
 
+def _clock(seconds: float) -> str:
+    """A countdown: 4:05, or 1:02:09 past an hour."""
+    total = max(0, int(seconds))
+    hours, rest = divmod(total, 3600)
+    return f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
+
+
 def _short_duration(seconds: float) -> str:
     minutes = int(seconds // 60)
     if minutes < 60:
@@ -1726,6 +1741,7 @@ class _ClientCard(QFrame):
 
     menu_requested = Signal(object, QPoint)  # (client key, global position)
     focus_requested = Signal(object)
+    selection_changed = Signal(object, bool)
 
     PREVIEW_W, PREVIEW_H = 272, 153
 
@@ -1750,6 +1766,10 @@ class _ClientCard(QFrame):
         lay.addWidget(self.preview)
         top = QHBoxLayout()
         top.setSpacing(6)
+        self.select_chk = QCheckBox()
+        self.select_chk.setToolTip("Select for actions on several clients (or Ctrl+click the card)")
+        self.select_chk.toggled.connect(lambda on: self.selection_changed.emit(self.key, on))
+        top.addWidget(self.select_chk)
         self.name_lbl = QLabel("")
         self.name_lbl.setObjectName("accountName")
         top.addWidget(self.name_lbl, 1)
@@ -1773,6 +1793,22 @@ class _ClientCard(QFrame):
         self.stats_lbl = QLabel("")
         self.stats_lbl.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
         lay.addWidget(self.stats_lbl)
+        self.countdown_lbl = QLabel("")
+        self.countdown_lbl.setStyleSheet(f"color: {ACCENT_TEXT}; font-size: 11px;")
+        self.countdown_lbl.setVisible(False)
+        lay.addWidget(self.countdown_lbl)
+
+    def set_countdown(self, text: str) -> None:
+        if text != self.countdown_lbl.text():
+            self.countdown_lbl.setText(text)
+            self.countdown_lbl.setVisible(bool(text))
+
+    def mousePressEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton
+                and event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self.select_chk.toggle()
+            return
+        super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event):
         self.focus_requested.emit(self.key)
@@ -2373,6 +2409,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             6: "About",
             8: "Charts",
             9: "Clients",
+            10: "Servers",
         }
         self._page_subtitles = {
             0: "Launch, organize and manage your Roblox accounts",
@@ -2385,6 +2422,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             7: "Secure your saved accounts before you start",
             8: "Trending Roblox games: search one and join it with any account",
             9: "Every running client, live: what it is doing and what it uses",
+            10: "A game's public servers: pick one and send accounts there",
         }
         self._window_grid_hotkey_registered = False
         self._window_grid_hotkey_hwnd = 0
@@ -2417,6 +2455,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         # Thread to Qt signal bridge
         self._bridge = _Bridge()
+        self._bridge.ui_call.connect(lambda function: function())
         self._bridge.account_added.connect(self._on_add_done_main)
         self._bridge.account_creator_done.connect(self._on_account_creator_done)
         self._bridge.launch_done.connect(self._on_launch_and_refresh)
@@ -2485,6 +2524,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._standing_tags: dict[str, QLabel] = {}
         self._away_since: float | None = None
         self._session_notify_hwnd = 0
+        self._selected_client_keys: set = set()
+        self._taskbar = None
+        self._shown_at = time.monotonic()
+        self._launch_batch: tuple[set, float] | None = None
+        self._client_hotkeys_hwnd = 0
+        self._pending_cli: dict | None = None
         self._last_signin_check = time.time()
         self._account_avatar_containers: dict[str, QWidget] = {}
         self._account_name_labels: dict[str, QLabel] = {}
@@ -3005,6 +3050,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             6: self._build_donations_panel,
             8: self._build_charts_panel,
             9: self._build_clients_panel,
+            10: self._build_servers_panel,
         }
 
         for index, page_name in self._page_names.items():
@@ -3531,6 +3577,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             ("Accounts", "accounts", 0),
             ("Clients", "clients", 9),
             ("Charts", "chart", 8),
+            ("Servers", "search", 10),
             ("Automation", "bolt", 1),
             ("SYSTEM", None, None),
             ("Settings", "settings", 4),
@@ -3649,6 +3696,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         self._nav_shortcut = QShortcut(QKeySequence("Ctrl+B"), self)
         self._nav_shortcut.activated.connect(self._toggle_nav_collapsed)
+        self._palette_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
+        self._palette_shortcut.activated.connect(self._show_command_palette)
+        # Text boxes take Ctrl+V first; this one only fires outside them.
+        self._paste_shortcut = QShortcut(QKeySequence.StandardKey.Paste, self)
+        self._paste_shortcut.activated.connect(self._on_paste_anywhere)
         self._nav_collapsed = False
         self._nav_anim = None
         self._set_nav_collapsed(bool(actions.get_ui_setting("sidebar_collapsed", True)), animate=False)
@@ -4892,6 +4944,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             cat_buttons.append(btn)
 
         cat_lay.addStretch(1)
+        self._settings_switch_cat = _switch_cat
 
         root_lay.addWidget(cat_panel)
         root_lay.addWidget(content_card, 1)
@@ -6340,6 +6393,21 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             lambda sequence: (actions.save_ui_setting("panic_hotkey", sequence), self._apply_panic_hotkey())
         )
         f.addLayout(_row("Hotkey", panic_btn, "Click, press a shortcut, release its main key.", indent=18))
+
+        f.addWidget(_sec("CLIENT HOTKEYS"))
+        f.addWidget(_chk(
+            "client_hotkeys_enabled", "Next / previous client hotkeys",
+            "Bring the next or previous Roblox client to the front, from anywhere.",
+            on_change=lambda _value: self._apply_client_hotkeys(),
+        ))
+        for key, label, default in (("client_hotkey_next", "Next client", "Ctrl+Alt+PgDown"),
+                                    ("client_hotkey_prev", "Previous client", "Ctrl+Alt+PgUp")):
+            button = _HotkeyCaptureButton(str(S.get(key, default) or default))
+            button.setFixedWidth(150)
+            button.sequence_changed.connect(
+                lambda sequence, k=key: (actions.save_ui_setting(k, sequence), self._apply_client_hotkeys())
+            )
+            f.addLayout(_row(label, button, "Click, press a shortcut, release its main key.", indent=18))
 
         f.addWidget(_sec("AUTO-SHUTDOWN"))
         f.addWidget(_note(
@@ -7926,6 +7994,457 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             lambda result: self._bridge.chromium_done.emit(result),
         )
 
+    # Tier 4: command palette, paste anywhere, game suggestions, client selection and
+    # countdowns, taskbar progress, client hotkeys, command line, Servers page
+
+    _NEXT_CLIENT_HOTKEY_ID = 0x52414D49
+    _PREV_CLIENT_HOTKEY_ID = 0x52414D4A
+    _SETTINGS_CATEGORY_PAGES = (
+        ("General", 0), ("Roblox", 1), ("Performance", 6), ("Recovery", 7),
+        ("Automation", 8), ("Discord", 2), ("Themes", 3), ("Misc", 4), ("Developer", 5),
+    )
+
+    def _open_settings(self, category_page: int) -> None:
+        self._show_page(4)
+        switch = getattr(self, "_settings_switch_cat", None)
+        if switch is not None:
+            switch(category_page)
+
+    def _close_all_clients_now(self) -> None:
+        tracker = client_tracker_mod.get_tracker(self.manager)
+        threading.Thread(target=tracker.close_all, daemon=True, name="close-all").start()
+
+    def _palette_items(self) -> list[PaletteItem]:
+        items: list[PaletteItem] = []
+        for index, name in sorted(self._page_names.items()):
+            items.append(PaletteItem(f"Go to {name}", "Page", lambda i=index: self._show_page(i),
+                                     self._page_subtitles.get(index, "")))
+        for name, page in self._SETTINGS_CATEGORY_PAGES:
+            items.append(PaletteItem(f"Settings: {name}", "Settings", lambda p=page: self._open_settings(p)))
+        for title, run, words in (
+            ("Join the game in the Play box", self._on_join_place, "launch play start"),
+            ("Paste a link from the clipboard", lambda: self._on_paste_anywhere(quiet=False), "url join"),
+            ("Servers of the game in the Play box", self._open_servers_for_play_box, "server browser job"),
+            ("Stop All: close every client and stop Auto-Rejoin", lambda: self._stop_everything(confirm=True),
+             "panic kill"),
+            ("Close all clients", lambda: self._confirm_then(
+                "Close All Clients", "Close every Roblox client? Auto-Rejoin keeps running.",
+                self._close_all_clients_now), "kill end"),
+            ("Tile client windows", self._on_clients_tile, "grid arrange layout"),
+            ("Minimize all clients", lambda: self._show_all_clients(win32con.SW_MINIMIZE), "hide"),
+            ("Restore all clients", lambda: self._show_all_clients(win32con.SW_RESTORE), "show"),
+            ("Next client", lambda: self._cycle_client(1), "focus switch"),
+            ("Previous client", lambda: self._cycle_client(-1), "focus switch"),
+            ("Activity log", self._show_activity_log, "history events"),
+            ("Crash history", self._show_crash_history, "crashes"),
+            ("Windows check", self._show_windows_check, "power page file game bar"),
+            ("Toggle Streamer Mode", self._toggle_streamer_mode, "hide names"),
+            ("Create desktop shortcut: Close all clients", lambda: self._make_shortcut(
+                "NIGHT MANAGER - Close All", "close-all", "Closes every Roblox client"), "lnk"),
+        ):
+            items.append(PaletteItem(title, "Action", run, words))
+        for number, favourite in enumerate(favorites_mod.load_favorites(), start=1):
+            name = favourite.get("name") or str(favourite.get("place_id", ""))
+            items.append(PaletteItem(
+                f"Join {name}", "Favourite",
+                lambda f=favourite: self._join_favourite(f, self._get_selected_usernames()),
+                f"favourite {number} {favourite.get('place_id', '')}",
+            ))
+        for username in self.manager.accounts:
+            items.append(PaletteItem(f"Select {self._display_name(username)}", "Account",
+                                     lambda u=username: self._select_account(u), "account"))
+        return items
+
+    def _show_command_palette(self) -> None:
+        CommandPalette(self, self._palette_items()).show_over(self)
+
+    def _confirm_then(self, title: str, question: str, run) -> None:
+        if QMessageBox.question(self, title, question,
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                                ) == QMessageBox.StandardButton.Yes:
+            run()
+
+    def _toggle_streamer_mode(self) -> None:
+        actions.save_ui_setting("streamer_mode", not actions.get_ui_setting("streamer_mode", False))
+        self._on_streamer_mode()
+
+    def _select_account(self, username: str) -> None:
+        self._show_page(0)
+        for row in range(self._account_list.count()):
+            item = self._account_list.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) == username:
+                self._account_list.clearSelection()
+                item.setSelected(True)
+                self._account_list.scrollToItem(item)
+                return
+
+    def _on_paste_anywhere(self, quiet: bool = True) -> None:
+        """Ctrl+V outside a text box: a Roblox link on the clipboard goes into the Play box."""
+        text = (QApplication.clipboard().text() or "").strip()
+        parsed = launch_target_mod.parse(text) if text and len(text) < 2000 else {"kind": "Invalid"}
+        if parsed.get("kind") in ("Invalid", "Unsupported"):
+            if not quiet:
+                _show_info(self, "Paste a Link", "The clipboard has no Roblox link or place ID.")
+            return
+        self._show_page(0)
+        self._place_id_edit.setCurrentText(text)
+        self._place_id_edit.setFocus()
+        print(f"[INFO] Pasted {launch_target_mod.describe(parsed)}: pick accounts and press Join")
+
+    # Game-name suggestions in the Play box
+
+    def _setup_game_suggestions(self) -> None:
+        self._suggest_model = QStandardItemModel(self)
+        self._suggest_completer = QCompleter(self._suggest_model, self)
+        self._suggest_completer.setCompletionMode(QCompleter.CompletionMode.UnfilteredPopupCompletion)
+        self._suggest_completer.setWidget(self._place_id_edit.lineEdit())
+        self._suggest_completer.activated[QModelIndex].connect(self._on_suggestion_chosen)
+        self._suggest_timer = QTimer(self)
+        self._suggest_timer.setSingleShot(True)
+        self._suggest_timer.setInterval(450)
+        self._suggest_timer.timeout.connect(self._fetch_game_suggestions)
+        self._suggest_query = ""
+        self._place_id_edit.lineEdit().textEdited.connect(self._on_place_text_edited)
+        self._bridge.game_suggestions.connect(self._on_game_suggestions)
+
+    def _on_place_text_edited(self, text: str) -> None:
+        text = text.strip()
+        if len(text) < 3 or text.isdigit() or text.startswith("@") or "/" in text or ":" in text:
+            self._suggest_timer.stop()
+            self._suggest_completer.popup().hide()
+            return
+        self._suggest_query = text
+        self._suggest_timer.start()
+
+    def _fetch_game_suggestions(self) -> None:
+        query = self._suggest_query
+
+        def _work():
+            result = charts_mod.search_games(query)
+            games = list(result.data or []) if result else []
+            self._bridge.game_suggestions.emit(query, games)
+
+        threading.Thread(target=_work, daemon=True, name="game-suggestions").start()
+
+    def _on_game_suggestions(self, query: str, games: list) -> None:
+        if query != self._suggest_query or self._place_id_edit.lineEdit().text().strip() != query:
+            return
+        self._suggest_model.clear()
+        for game in games[:8]:
+            playing = int(game.get("playing") or 0)
+            name = str(game.get("name", ""))
+            label = f"{name}  ·  {playing:,} playing" if playing else name
+            item = QStandardItem(label)
+            item.setData(str(game.get("place_id", "")), Qt.ItemDataRole.UserRole)
+            self._suggest_model.appendRow(item)
+        if self._suggest_model.rowCount():
+            self._suggest_completer.complete()
+
+    def _on_suggestion_chosen(self, index) -> None:
+        place = index.data(Qt.ItemDataRole.UserRole)
+        if place:
+            QTimer.singleShot(0, lambda: self._place_id_edit.setCurrentText(str(place)))
+
+    # Several clients at once, and countdowns on the cards
+
+    def _on_card_selection(self, key, selected: bool) -> None:
+        if selected:
+            self._selected_client_keys.add(tuple(key))
+        else:
+            self._selected_client_keys.discard(tuple(key))
+        self._update_selection_bar()
+
+    def _update_selection_bar(self) -> None:
+        if not hasattr(self, "_selection_bar"):
+            return
+        self._selected_client_keys &= set(self._client_cards)
+        count = len(self._selected_client_keys)
+        self._selection_bar.setVisible(bool(count))
+        self._selection_lbl.setText(f"{count} selected")
+
+    def _select_all_clients(self, on: bool) -> None:
+        for card in list(self._client_cards.values()):
+            card.select_chk.setChecked(on)
+
+    def _selected_cards(self) -> list:
+        return [self._client_cards[k] for k in list(self._selected_client_keys) if k in self._client_cards]
+
+    def _on_selection_action(self, what: str) -> None:
+        cards = self._selected_cards()
+        if not cards:
+            return
+        if what == "close":
+            names = ", ".join((c.snapshot.get("username") or f"PID {c.key[0]}") for c in cards[:5])
+            if QMessageBox.question(
+                self, "Close Clients", f"Close {len(cards)} client(s)?\n{names}",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            ) != QMessageBox.StandardButton.Yes:
+                return
+            tracker = client_tracker_mod.get_tracker(self.manager)
+            keys = [tuple(c.key) for c in cards]
+
+            def _close_them():
+                for key in keys:
+                    tracker.close(key)
+
+            threading.Thread(target=_close_them, daemon=True, name="close-selected").start()
+            return
+        for card in cards:
+            key, hwnd = tuple(card.key), int(card.snapshot.get("hwnd") or 0)
+            if what in ("minimize", "restore") and hwnd:
+                window_operations_mod.show_window_async(
+                    hwnd, win32con.SW_MINIMIZE if what == "minimize" else win32con.SW_RESTORE)
+            elif what == "eco_on":
+                client_limits_mod.set_manual(key, efficiency=True)
+            elif what == "eco_off":
+                client_limits_mod.set_manual(key, efficiency=None)
+            elif what == "trim":
+                self._trim_client(key)
+
+    def _countdown_text(self) -> str:
+        now = time.time()
+        parts = []
+        afk_at = actions.anti_afk_next_at()
+        if afk_at > now:
+            parts.append(f"Anti-AFK in {_clock(afk_at - now)}")
+        stop_at = float(actions.get_ui_setting("auto_shutdown_at", 0) or 0)
+        if now < stop_at < now + 24 * 3600:
+            what = "Closes" if actions.get_ui_setting("auto_shutdown_clients_only", False) else "PC off"
+            parts.append(f"{what} in {_clock(stop_at - now)}")
+        return "  ·  ".join(parts)
+
+    def _countdown_tick(self) -> None:
+        if not self._client_cards or not self.isVisible():
+            return
+        text = self._countdown_text()
+        for card in self._client_cards.values():
+            card.set_countdown(text)
+
+    # Taskbar progress
+
+    def _taskbar_tick(self, clients: list) -> None:
+        if self._taskbar is None:
+            if time.monotonic() - self._shown_at < 3 or not self.isVisible():
+                return
+            self._taskbar = taskbar_mod.Taskbar(int(self.winId()))
+        bar = self._taskbar
+        if not bar.ok:
+            return
+        if outage_mod.active():
+            bar.set(taskbar_mod.ERROR, 1, 1)
+            return
+        batch = self._launch_batch
+        if batch:
+            names, started = batch
+            inside = {
+                c.get("username") for c in clients
+                if c.get("username") in names and c.get("state") == "in game"
+                and float(c.get("create_time") or 0) >= started - 5
+            }
+            if len(inside) >= len(names) or time.time() - started > 360:
+                self._launch_batch = None
+            else:
+                bar.set(taskbar_mod.NORMAL, len(inside), len(names))
+                return
+        if memory_guard_mod.holding()[0]:
+            bar.set(taskbar_mod.PAUSED, 1, 1)
+            return
+        bar.clear()
+
+    def _note_launch_batch(self, usernames: list[str]) -> None:
+        if len(usernames) > 1:
+            self._launch_batch = (set(usernames), time.time())
+
+    # Next / previous client hotkeys
+
+    def _apply_client_hotkeys(self) -> None:
+        if self._client_hotkeys_hwnd:
+            for hotkey_id in (self._NEXT_CLIENT_HOTKEY_ID, self._PREV_CLIENT_HOTKEY_ID):
+                window_grid_mod.unregister_hotkey(self._client_hotkeys_hwnd, hotkey_id)
+        self._client_hotkeys_hwnd = 0
+        settings = actions.load_ui_settings()
+        if not settings.get("client_hotkeys_enabled", False):
+            return
+        hwnd = int(self.winId())
+        for hotkey_id, key, default in (
+            (self._NEXT_CLIENT_HOTKEY_ID, "client_hotkey_next", "Ctrl+Alt+PgDown"),
+            (self._PREV_CLIENT_HOTKEY_ID, "client_hotkey_prev", "Ctrl+Alt+PgUp"),
+        ):
+            sequence = str(settings.get(key, default) or default)
+            result = window_grid_mod.register_hotkey(hwnd, sequence, hotkey_id)
+            if result:
+                self._client_hotkeys_hwnd = hwnd
+            else:
+                print(f"[WARNING] Client hotkey {sequence} couldn't be set: {result.message}")
+
+    def _cycle_client(self, step: int) -> None:
+        clients = sorted((c for c in self._latest_clients if c.get("hwnd")), key=lambda c: c.get("create_time", 0))
+        if not clients:
+            return
+        front = win32gui.GetForegroundWindow()
+        hwnds = [int(c["hwnd"]) for c in clients]
+        index = hwnds.index(front) if front in hwnds else (-1 if step > 0 else 0)
+        target = hwnds[(index + step) % len(hwnds)]
+        try:
+            if win32gui.IsIconic(target):
+                win32gui.ShowWindow(target, win32con.SW_RESTORE)
+            win32gui.SetForegroundWindow(target)
+        except Exception:
+            threading.Thread(target=actions._focus_afk_window, args=(target,), daemon=True).start()
+
+    # Command line and desktop shortcuts
+
+    def _resolve_cli_accounts(self, names: list[str]) -> tuple[list[str], list[str]]:
+        by_lower = {name.lower(): name for name in self.manager.accounts}
+        found, missing = [], []
+        for name in names:
+            real = by_lower.get(name.lower())
+            if real:
+                found.append(real)
+            else:
+                missing.append(name)
+        return found, missing
+
+    def _run_cli_command(self, command: dict) -> None:
+        verb = command.get("cmd")
+        print(f"[INFO] Command: {verb}")
+        if verb == "show":
+            self._show_from_tray()
+            return
+        if verb == "stop-all":
+            self._stop_everything(confirm=False)
+            return
+        if verb == "close-all":
+            self._close_all_clients_now()
+            return
+        wanted = command.get("accounts") or []
+        if wanted:
+            accounts, missing = self._resolve_cli_accounts(wanted)
+        else:
+            accounts, missing = self._get_selected_usernames(), []
+        if missing:
+            print(f"[WARNING] Command: no saved account named {', '.join(missing)}")
+        if not accounts:
+            self._cli_problem("No accounts: add --accounts to the command, or select accounts first.")
+            return
+        if verb == "link":
+            if self._guard_invalid(accounts):
+                self._join_pasted_target(accounts, command.get("link", ""), "")
+            return
+        place, private = command.get("place", ""), command.get("private", "")
+        if command.get("favourite"):
+            favourite = cli_mod.find_favourite(favorites_mod.load_favorites(), command["favourite"])
+            if favourite is None:
+                self._cli_problem(f"No favourite matches \"{command['favourite']}\".")
+                return
+            place = str(favourite.get("place_id", ""))
+            private = private or favourite.get("private_server", "")
+        if not self._guard_invalid(accounts):
+            return
+        if command.get("job"):
+            self._note_launch_batch(accounts)
+            actions.join_job_id(self.manager, accounts, place, command["job"], on_done=self._emit_launch_done)
+            return
+        self._dispatch_join_place(accounts, place, private, place)
+
+    def _cli_problem(self, text: str) -> None:
+        print(f"[WARNING] Command: {text}")
+        if self._tray_icon is not None and not self.isVisible():
+            self._tray_icon.showMessage(APP_NAME, text)
+        else:
+            _show_error(self, "Command", text)
+
+    def _run_pending_cli(self) -> None:
+        command, self._pending_cli = self._pending_cli, None
+        if command:
+            self._run_cli_command(command)
+
+    def _join_favourite(self, favourite: dict, accounts: list[str]) -> None:
+        if not accounts:
+            _show_error(self, "No selection", "Select the accounts to join with first.")
+            return
+        place = str(favourite.get("place_id", ""))
+        if not self._guard_invalid(accounts) or not self._confirm_launch(favourite.get("name") or place, accounts):
+            return
+        self._dispatch_join_place(accounts, place, favourite.get("private_server", ""), place)
+
+    def _make_shortcut(self, name: str, arguments: str, description: str) -> None:
+        result = shortcuts_mod.create(name, arguments, description)
+        if result:
+            _show_info(self, "Desktop Shortcut", result.message)
+        else:
+            _show_error(self, "Desktop Shortcut", result.message)
+
+    def _favourite_shortcut_dialog(self, favourite: dict) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Desktop Shortcut")
+        dialog.resize(380, 460)
+        lay = QVBoxLayout(dialog)
+        title = favourite.get("name") or str(favourite.get("place_id", ""))
+        name_edit = QLineEdit(f"Join {title}")
+        lay.addWidget(QLabel("Shortcut name"))
+        lay.addWidget(name_edit)
+        lay.addWidget(QLabel("Accounts it launches"))
+        accounts = QListWidget()
+        chosen = set(self._get_selected_usernames())
+        for username in self.manager.accounts:
+            item = QListWidgetItem(self._display_name(username))
+            item.setData(Qt.ItemDataRole.UserRole, username)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if username in chosen else Qt.CheckState.Unchecked)
+            accounts.addItem(item)
+        lay.addWidget(accounts, 1)
+        note = QLabel("With no account ticked, it uses the accounts selected in the list when it runs.")
+        note.setWordWrap(True)
+        note.setObjectName("hint")
+        lay.addWidget(note)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        create = QPushButton("Create")
+        create.setObjectName("primary")
+        create.clicked.connect(dialog.accept)
+        row.addWidget(create)
+        lay.addLayout(row)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        picked = [accounts.item(i).data(Qt.ItemDataRole.UserRole) for i in range(accounts.count())
+                  if accounts.item(i).checkState() == Qt.CheckState.Checked]
+        self._make_shortcut(name_edit.text(), cli_mod.shortcut_arguments(favourite, picked),
+                            f"NIGHT MANAGER: join {title}")
+
+    # Servers page
+
+    def _build_servers_panel(self) -> QWidget:
+        def _cookie(usernames: list[str]) -> str:
+            return self.manager.accounts.get(usernames[0], {}).get("cookie", "") if usernames else ""
+
+        def _join(usernames: list[str], place: str, job: str) -> None:
+            if not self._guard_invalid(usernames) or not self._confirm_launch("this server", usernames):
+                return
+            self._note_launch_batch(usernames)
+            actions.join_job_id(self.manager, usernames, place, job, on_done=self._emit_launch_done)
+
+        def _name(place: str, done) -> None:
+            def _work():
+                name = actions.fetch_game_name(place)
+                self._bridge.ui_call.emit(lambda: done(name))
+
+            threading.Thread(target=_work, daemon=True, name="servers-game-name").start()
+
+        self._servers_page = ServersPage(
+            place_text=lambda: self._place_id_edit.currentText(),
+            selected=self._get_selected_usernames,
+            cookie_for=_cookie, join=_join, game_name=_name,
+        )
+        return self._servers_page
+
+    def _open_servers_for_play_box(self) -> None:
+        self._show_page(10)
+        page = getattr(self, "_servers_page", None)
+        if page is not None:
+            page.place_edit.clear()
+            page.refresh()
+
     # Tier 3: frame timing, tuner, Windows check
 
     def _on_frame_timing_toggled(self) -> None:
@@ -8839,6 +9358,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._mark_away()
         elif session_change == _WTS_SESSION_UNLOCK:
             QTimer.singleShot(1500, self._show_away_summary)
+        if window_grid_mod.is_hotkey_message(message, self._NEXT_CLIENT_HOTKEY_ID):
+            self._cycle_client(1)
+            return True, 0
+        if window_grid_mod.is_hotkey_message(message, self._PREV_CLIENT_HOTKEY_ID):
+            self._cycle_client(-1)
+            return True, 0
         if window_grid_mod.is_hotkey_message(message, window_grid_mod.PANIC_HOTKEY_ID):
             print("[WARNING] Stop All hotkey pressed")
             self._stop_everything(confirm=False)
@@ -9191,6 +9716,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._favorite_ctx_filter = _ComboRightClickFilter(self)
         self._favorite_ctx_filter.right_clicked.connect(self._on_favorite_context_menu)
         self._place_id_edit.view().viewport().installEventFilter(self._favorite_ctx_filter)
+        self._setup_game_suggestions()
         self._refresh_favorites_dropdown()
         lay.addWidget(self._place_id_edit)
 
@@ -9994,9 +10520,18 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         place_id, private_server = data
 
         menu = QMenu(self)
+        act_shortcut = menu.addAction("Create Desktop Shortcut...")
         act_remove = menu.addAction("Remove")
         chosen = menu.exec(view.viewport().mapToGlobal(pos))
-        if chosen == act_remove:
+        if chosen == act_shortcut:
+            self._place_id_edit.hidePopup()
+            favourite = next(
+                (f for f in favorites_mod.load_favorites()
+                 if str(f.get("place_id")) == str(place_id) and f.get("private_server", "") == (private_server or "")),
+                {"place_id": place_id, "private_server": private_server, "name": str(place_id)},
+            )
+            self._favourite_shortcut_dialog(favourite)
+        elif chosen == act_remove:
             favorites_mod.remove_favorite(place_id, private_server)
             self._refresh_favorites_dropdown()
             self._place_id_edit.hidePopup()
@@ -10323,6 +10858,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             place_id = str(action["place_id"])
             self._dispatch_join_place(usernames, place_id, str(action["private"]), place_id)
         elif kind == "job":
+            self._note_launch_batch(usernames)
             actions.join_job_id(
                 self.manager, usernames, str(action["place_id"]), action["job_id"],
                 on_done=self._emit_launch_done,
@@ -10352,6 +10888,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         )
 
     def _dispatch_join_place(self, usernames: list[str], place_id: str, private: str, effective_place_id: str):
+        self._note_launch_batch(usernames)
         if len(usernames) == 1:
             print(f"[INFO] Joining place {effective_place_id} for {usernames[0]}")
             actions.join_place(
@@ -10427,6 +10964,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._last_roblox_check = 0.0
         QTimer.singleShot(4000, self._on_housekeeping_tick)
         QTimer.singleShot(0, self._apply_panic_hotkey)
+        QTimer.singleShot(0, self._apply_client_hotkeys)
 
     def _on_housekeeping_tick(self) -> None:
         now = time.time()
@@ -10459,6 +10997,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     def _on_clients_update(self, clients: list) -> None:
         self._latest_clients = list(clients)
+        self._taskbar_tick(clients)
         for client in clients:
             place = str(client.get("place_id") or "")
             if place and place not in self._game_names and place not in self._game_name_pending:
@@ -10480,6 +11019,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             card = self._client_cards.pop(key)
             card.thumbnail.release()
             card.deleteLater()
+            self._selected_client_keys.discard(key)
             changed = True
         for key, snapshot in live.items():
             card = self._client_cards.get(key)
@@ -10487,6 +11027,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 card = _ClientCard(key)
                 card.menu_requested.connect(self._on_client_menu)
                 card.focus_requested.connect(self._focus_client)
+                card.selection_changed.connect(self._on_card_selection)
+                card.set_countdown(self._countdown_text())
                 self._client_cards[key] = card
                 changed = True
             shown = snapshot
@@ -10630,6 +11172,37 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         stop_btn.clicked.connect(lambda: self._stop_everything(confirm=True))
         bar.addWidget(stop_btn)
         outer.addLayout(bar)
+
+        self._selection_bar = QFrame()
+        self._selection_bar.setObjectName("card")
+        sel_lay = QHBoxLayout(self._selection_bar)
+        sel_lay.setContentsMargins(10, 6, 10, 6)
+        sel_lay.setSpacing(6)
+        self._selection_lbl = QLabel("")
+        self._selection_lbl.setObjectName("countChip")
+        sel_lay.addWidget(self._selection_lbl)
+        for label, what in (("Minimize", "minimize"), ("Restore", "restore"), ("Efficiency On", "eco_on"),
+                            ("Efficiency Auto", "eco_off"), ("Trim Memory", "trim")):
+            button = QPushButton(label)
+            button.setObjectName("ghost")
+            button.clicked.connect(lambda _=False, w=what: self._on_selection_action(w))
+            sel_lay.addWidget(button)
+        sel_lay.addStretch(1)
+        for label, on in (("Select All", True), ("Clear", False)):
+            button = QPushButton(label)
+            button.setObjectName("linkButton")
+            button.clicked.connect(lambda _=False, v=on: self._select_all_clients(v))
+            sel_lay.addWidget(button)
+        close_sel = QPushButton("Close")
+        close_sel.setObjectName("danger")
+        close_sel.clicked.connect(lambda: self._on_selection_action("close"))
+        sel_lay.addWidget(close_sel)
+        self._selection_bar.setVisible(False)
+        outer.addWidget(self._selection_bar)
+        self._countdown_timer = QTimer(self)
+        self._countdown_timer.setInterval(1000)
+        self._countdown_timer.timeout.connect(self._countdown_tick)
+        self._countdown_timer.start()
 
         self._clients_scroll = QScrollArea()
         self._clients_scroll.setWidgetResizable(True)
@@ -14025,12 +14598,12 @@ def _claim_single_instance(wait_seconds: float) -> bool:
     return False
 
 
-def _signal_running_instance() -> bool:
+def _signal_running_instance(data: bytes = b"show") -> bool:
     socket = QLocalSocket()
     socket.connectToServer(_instance_key())
     if not socket.waitForConnected(1500):
         return False
-    socket.write(b"show")
+    socket.write(data)
     socket.flush()
     socket.waitForBytesWritten(500)
     socket.disconnectFromServer()
@@ -14046,12 +14619,28 @@ def _listen_for_other_instances(window) -> None:
             print(f"[WARNING] Single-instance listener unavailable: {server.errorString()}")
             return
 
+    buffers: dict[int, bytearray] = {}
+
+    def _read(socket) -> None:
+        buffers.setdefault(id(socket), bytearray()).extend(bytes(socket.readAll()))
+
+    def _on_message(socket) -> None:
+        _read(socket)
+        data = bytes(buffers.pop(id(socket), b""))
+        socket.deleteLater()
+        command = cli_mod.decode(data)
+        if command is None:
+            window._show_from_tray()
+        else:
+            window._run_cli_command(command)
+
     def _on_connection():
         while server.hasPendingConnections():
             socket = server.nextPendingConnection()
-            socket.disconnected.connect(socket.deleteLater)
-            socket.disconnectFromServer()
-        window._show_from_tray()
+            socket.readyRead.connect(lambda s=socket: _read(s))
+            socket.disconnected.connect(lambda s=socket: _on_message(s))
+            if socket.state() != QLocalSocket.LocalSocketState.ConnectedState:
+                _on_message(socket)
 
     server.newConnection.connect(_on_connection)
 
@@ -14091,9 +14680,15 @@ def main(icon_path: str | None = None) -> int:
     apply_palette(app)
     diagnostics.set_startup_stage("QApplication ready")
 
+    try:
+        cli_command = cli_mod.parse(sys.argv[1:])
+    except cli_mod.CliError as exc:
+        QMessageBox.warning(None, APP_NAME, f"{exc}.\n\nUsage:\n{cli_mod.USAGE}")
+        return 2
+
     # A relaunch (e.g. as administrator) starts before the old window has closed.
     if not _claim_single_instance(20.0 if RELAUNCH_ARG in sys.argv else 0.0):
-        if not _signal_running_instance():
+        if not _signal_running_instance(cli_mod.encode(cli_command) if cli_command else b"show"):
             QMessageBox.information(
                 None, APP_NAME,
                 f"{APP_NAME} is already running. Look for it in the system tray.",
@@ -14290,6 +14885,9 @@ def main(icon_path: str | None = None) -> int:
     _listen_for_other_instances(window)
     window.show()
     diagnostics.mark_ui_ready()
+    if cli_command and cli_command.get("cmd") != "show":
+        window._pending_cli = cli_command
+        QTimer.singleShot(2500, window._run_pending_cli)
     return app.exec()
 
 

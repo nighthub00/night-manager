@@ -95,6 +95,23 @@ Switching from Evanovar RAM: copy your old `AccountManagerData/` folder next to 
 | Console | Review timestamped, color-coded application output and copy or clear the current console view. |
 | Structured errors | Show specific error codes and technical details instead of generic failure messages. |
 | Crash diagnostics | Save timestamped session and crash logs under `AccountManagerData/logs`. Error dialogs can copy the message or the full log. |
+| Command palette | Press Ctrl+K to go to a page, run an action, join a favourite or select an account by typing a few letters. |
+| Paste a link | Press Ctrl+V outside a text box: a Roblox link on the clipboard goes into the Play box. |
+| Servers page | List a game's public servers with players, ping and frame rate, then send the selected accounts to one. |
+| Client hotkeys | Optional global hotkeys bring the next or previous Roblox client to the front. |
+| Desktop shortcuts | Right-click a favourite to make a desktop shortcut that joins it with chosen accounts. |
+| Command line | `NightManager.exe play --favourite NAME --accounts a,b`, `play --place ID [--job ID]`, `link URL`, `close-all`, `stop-all`, `show`. With the app open, the command goes to the open window. |
+
+#### Command line
+
+```
+NightManager.exe play --favourite NAME|N [--accounts a,b]
+NightManager.exe play --place ID [--private LINK] [--job ID] [--accounts a,b]
+NightManager.exe link URL [--accounts a,b]
+NightManager.exe close-all | stop-all | show
+```
+
+Without `--accounts`, the accounts selected in the list are used.
 
 ### Security and local data
 

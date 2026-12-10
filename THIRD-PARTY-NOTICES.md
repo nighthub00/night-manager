@@ -16,7 +16,9 @@ with its recovery code (`classes/encryption.py`), session refresh and the securi
 (`features/sessions.py`) and unlock throttling (`features/vault_throttle.py`); and, from 1.5.0,
 core placement (`features/cpu_topology.py`), the memory guard (`features/memory_guard.py`),
 frame timing (`features/frame_timing.py`), the tuner (`features/tuner.py`) and the Windows
-check (`features/windows_check.py`).
+check (`features/windows_check.py`); and, from 1.6.0, the command palette
+(`utils/command_palette.py`), the command line (`features/cli.py`) and the server browser
+(`utils/servers_page.py`).
 
 ```
 MIT License
