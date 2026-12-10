@@ -10,11 +10,13 @@ calls back for actions, so it imports nothing from ui.
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QPushButton,
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
@@ -40,6 +42,7 @@ class HomeData:
     favourites: list[dict] = field(default_factory=list)
     countdown: str = ""
     streamer: bool = False
+    avatar_for: Callable | None = None                     # username -> QPixmap
 
 
 def greeting(hour: int) -> str:
@@ -112,18 +115,27 @@ class _Tile(QFrame):
         lay.addWidget(self.bar)
         self._fraction = 0.0
         self._colors = colors
+        self._tone = None             # restyling is costly in Qt: only when the tone changes
+        self._bar_tone = None
 
     def set(self, value: str, sub: str = "", fraction: float | None = None, tone: str = "") -> None:
-        self.value.setText(value)
-        self.sub.setText(sub)
-        color = {"bad": self._colors["danger"], "warn": self._colors["warn"],
-                 "ok": self._colors["ok"]}.get(tone, self._colors["text"])
-        self.value.setStyleSheet(f"font-size: 26px; font-weight: 600; color: {color};")
+        if value != self.value.text():
+            self.value.setText(value)
+        if sub != self.sub.text():
+            self.sub.setText(sub)
+        if tone != self._tone:
+            self._tone = tone
+            color = {"bad": self._colors["danger"], "warn": self._colors["warn"],
+                     "ok": self._colors["ok"]}.get(tone, self._colors["text"])
+            self.value.setStyleSheet(f"font-size: 26px; font-weight: 600; color: {color};")
         if fraction is not None:
-            self.bar.setStyleSheet(f"background: {self._colors['line']}; border-radius: 1px;")
+            if self._bar_tone is None:
+                self.bar.setStyleSheet(f"background: {self._colors['line']}; border-radius: 1px;")
+            if tone != self._bar_tone:
+                self._bar_tone = tone
+                fill = {"bad": self._colors["danger"], "warn": self._colors["warn"]}.get(tone, self._colors["accent"])
+                self.bar_fill.setStyleSheet(f"background: {fill}; border-radius: 1px;")
             self._fraction = max(0.0, min(1.0, fraction))
-            fill = {"bad": self._colors["danger"], "warn": self._colors["warn"]}.get(tone, self._colors["accent"])
-            self.bar_fill.setStyleSheet(f"background: {fill}; border-radius: 1px;")
             self._resize_fill()
 
     def _resize_fill(self) -> None:
@@ -234,6 +246,8 @@ class HomePage(QWidget):
         self.client_list.setFrameShape(QFrame.Shape.NoFrame)
         self.client_list.itemDoubleClicked.connect(self._focus_item)
         self.client_list.setToolTip("Double-click to bring a client to the front")
+        self.client_list.setIconSize(QSize(28, 28))
+        self.client_list.setSpacing(2)
         lay.addWidget(self.client_list, 1)
         self.countdown = QLabel("")
         self.countdown.setStyleSheet(f"color: {self.colors['accent_text']}; font-size: 11px;")
@@ -339,6 +353,14 @@ class HomePage(QWidget):
         self.countdown.setVisible(bool(data.countdown))
 
     def _fill_clients(self, data: HomeData) -> None:
+        # Refilled only when something shown changed: no flicker, no work most ticks.
+        signature = (data.streamer, tuple(
+            (c.get("pid"), c.get("state"), c.get("hung"), c.get("place_id"), int(c.get("uptime", 0) // 60),
+             round(c.get("fps") or 0), data.game_names.get(str(c.get("place_id") or ""), ""))
+            for c in data.clients))
+        if signature == getattr(self, "_clients_signature", None):
+            return
+        self._clients_signature = signature
         current = self.client_list.currentItem()
         keep = current.data(Qt.ItemDataRole.UserRole) if current else None
         self.client_list.clear()
@@ -348,6 +370,8 @@ class HomePage(QWidget):
             self.client_list.addItem(item)
             return
         marks = {"in game": "●", "joining": "◐", "starting": "○", "teleporting": "◐", "disconnected": "✕"}
+        if data.avatar_for and not data.streamer:
+            marks = {}
         for index, client in enumerate(sorted(data.clients, key=lambda x: x.get("create_time", 0)), start=1):
             name = client.get("username") or f"PID {client.get('pid')}"
             if data.streamer and client.get("username"):
@@ -356,8 +380,14 @@ class HomePage(QWidget):
                 f"Place {client['place_id']}" if client.get("place_id") else "not in a game yet")
             state = "not responding" if client.get("hung") else client.get("state", "")
             extra = f"  ·  {client['fps']:.0f} FPS" if client.get("fps") else ""
-            text = f"{marks.get(client.get('state', ''), '○')}  {name}  —  {game}\n     {state}  ·  {_uptime(client.get('uptime', 0))}{extra}"
+            mark = f"{marks.get(client.get('state', ''), '○')}  " if marks else ""
+            pad = "     " if marks else ""
+            text = f"{mark}{name}  —  {game}\n{pad}{state}  ·  {_uptime(client.get('uptime', 0))}{extra}"
             item = QListWidgetItem(text)
+            if data.avatar_for and client.get("username") and not data.streamer:
+                pix = data.avatar_for(client["username"])
+                if pix is not None and not pix.isNull():
+                    item.setIcon(QIcon(pix))
             key = (client.get("pid"), client.get("create_time"))
             item.setData(Qt.ItemDataRole.UserRole, key)
             if client.get("hung") or client.get("state") == "disconnected":
@@ -367,6 +397,11 @@ class HomePage(QWidget):
                 self.client_list.setCurrentItem(item)
 
     def _fill_activity(self, data: HomeData) -> None:
+        newest = data.activity[0].get("at") if data.activity else None
+        signature = (newest, len(data.activity), data.streamer, int(time.time() // 60))
+        if signature == getattr(self, "_activity_signature", None):
+            return
+        self._activity_signature = signature
         self.activity_list.clear()
         if not data.activity:
             item = QListWidgetItem("Nothing yet. Drops, rejoins, outages and sign-in trouble show up here.")
@@ -380,6 +415,9 @@ class HomePage(QWidget):
             if data.streamer and who:
                 who = "an account"
             detail = row.get("detail") or ""
+            # "place 1234" reads better as the game's name when it is known.
+            detail = re.sub(r"\bplace (\d+)",
+                            lambda m: data.game_names.get(m.group(1)) or m.group(0), detail)
             text = f"{_ago(now - float(row.get('at', 0) or 0))}  ·  {label}" + (f"  ·  {who}" if who else "")
             if detail:
                 text += f"\n     {detail}"

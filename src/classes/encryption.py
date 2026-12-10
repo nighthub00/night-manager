@@ -45,7 +45,6 @@ class PasswordDecryptionError(EncryptionError):
 
 class VaultKeyError(EncryptionError):
     """Windows could not open the vault key (and no working recovery code was given)."""
-    pass
 
 
 def scrypt_key(secret: bytes, salt: bytes) -> bytes:

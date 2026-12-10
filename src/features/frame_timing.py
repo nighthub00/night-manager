@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import ctypes
 import os
-import subprocess
 import threading
 import uuid
 from collections import deque
@@ -33,7 +32,6 @@ STALE_SECONDS = 2.0        # a client with no Present for this long shows no fra
 ERROR_SUCCESS = 0
 ERROR_ACCESS_DENIED = 5
 ERROR_ALREADY_EXISTS = 183
-ERROR_WMI_INSTANCE_NOT_FOUND = 4201
 INVALID_TRACEHANDLE = 0xFFFFFFFFFFFFFFFF
 
 WNODE_FLAG_TRACED_GUID = 0x00020000
@@ -390,18 +388,6 @@ def allow() -> bool:
     except Exception:
         return False
     return int(result) > 32
-
-
-def in_perf_log_users() -> bool:
-    """Whether this sign-in already carries the Performance Log Users group."""
-    try:
-        out = subprocess.run(
-            ["whoami", "/groups"], capture_output=True, text=True, timeout=10,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return PERF_LOG_USERS_SID in out
 
 
 def is_admin() -> bool:

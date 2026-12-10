@@ -263,6 +263,11 @@ class LogTail:
 
     def read_new(self) -> LogFacts:
         try:
+            # Opening the file is the slow part (antivirus looks at each open); a size check
+            # is not, and most ticks nothing was written.
+            if os.stat(self.path).st_size == self.offset:
+                self._update_timers()
+                return self.facts
             with open(self.path, "rb") as handle:
                 handle.seek(0, os.SEEK_END)
                 size = handle.tell()
@@ -280,6 +285,10 @@ class LogTail:
             for raw in data[:end].split(b"\n"):
                 parse_line(raw.decode("utf-8", "replace"), self.facts)
             self.offset += end + 1
+        self._update_timers()
+        return self.facts
+
+    def _update_timers(self) -> None:
         now = time.monotonic()
         if self.facts.disconnected and not self.facts.teleporting:
             if self.disconnected_since is None:
@@ -291,7 +300,6 @@ class LogTail:
                 self.teleporting_since = now
         else:
             self.teleporting_since = None
-        return self.facts
 
     def disconnected_for(self) -> float:
         return 0.0 if self.disconnected_since is None else time.monotonic() - self.disconnected_since

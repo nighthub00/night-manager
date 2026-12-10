@@ -49,7 +49,6 @@ class HardwareAccountDecryptionError(AccountManagerStartupError):
 
 class VaultLockedError(AccountManagerStartupError):
     """Windows could not open the vault key: the recovery code is needed."""
-    pass
 
 class AccountDataError(AccountManagerStartupError):
     pass

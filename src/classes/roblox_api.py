@@ -389,10 +389,9 @@ class RobloxAPI:
                             print(f"[INFO] Stored user ID for '{username}': {user_id}")
                         
                         return user_id
-                    else:
-                        print(f"[WARNING] No user data found for username '{username}'")
-                        return None
-                elif response.status_code == 429:
+                    print(f"[WARNING] No user data found for username '{username}'")
+                    return None
+                if response.status_code == 429:
                     retry_header = response.headers.get('Retry-After')
                     try:
                         retry_after = int(retry_header) if retry_header else (2 ** attempt)
@@ -432,8 +431,7 @@ class RobloxAPI:
             if response.status_code == 200:
                 data = response.json()
                 return data.get('name', data.get('displayName', None))
-            else:
-                print(f"[WARNING] Failed to get username for user ID {user_id}: Status {response.status_code}")
+            print(f"[WARNING] Failed to get username for user ID {user_id}: Status {response.status_code}")
         except Exception as e:
             print(f"[ERROR] Failed to get username for user ID {user_id}: {e}")
         
@@ -826,7 +824,7 @@ class RobloxAPI:
                 print("[SUCCESS] Launched with Bloxstrap!")
                 return OperationResult.success()
             
-            elif launcher_preference == "fishstrap":
+            if launcher_preference == "fishstrap":
                 local_appdata = os.getenv('LOCALAPPDATA')
                 if not local_appdata:
                     return OperationResult.failure(
@@ -848,7 +846,7 @@ class RobloxAPI:
                 print("[SUCCESS] Launched with Fishstrap!")
                 return OperationResult.success()
             
-            elif launcher_preference == "froststrap":
+            if launcher_preference == "froststrap":
                 local_appdata = os.getenv('LOCALAPPDATA')
                 if not local_appdata:
                     return OperationResult.failure(
@@ -870,7 +868,7 @@ class RobloxAPI:
                 print("[SUCCESS] Launched with Froststrap!")
                 return OperationResult.success()
             
-            elif launcher_preference == "voidstrap":
+            if launcher_preference == "voidstrap":
                 local_appdata = os.getenv('LOCALAPPDATA')
                 if not local_appdata:
                     return OperationResult.failure(
@@ -892,7 +890,7 @@ class RobloxAPI:
                 print("[SUCCESS] Launched with Voidstrap!")
                 return OperationResult.success()
             
-            elif launcher_preference == "client":
+            if launcher_preference == "client":
                 RobloxAPI.quarantine_installers()
                 
                 local_appdata = os.getenv('LOCALAPPDATA')
@@ -936,7 +934,7 @@ class RobloxAPI:
                 print(f"[SUCCESS] Launched with Roblox Client from {latest_version.name}!")
                 return OperationResult.success()
             
-            elif launcher_preference == "default":
+            if launcher_preference == "default":
                 os.startfile(url)
                 print("[SUCCESS] Roblox launched successfully!")
                 return OperationResult.success()

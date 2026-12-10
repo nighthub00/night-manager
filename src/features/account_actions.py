@@ -352,7 +352,7 @@ def get_encryption_status(manager) -> tuple[str, str]:
             method = manager.encryption_config.get_encryption_method()
             if method == "hardware":
                 return "[HARDWARE ENCRYPTED]", "#90EE90"
-            elif method == "password":
+            if method == "password":
                 return "[PASSWORD ENCRYPTED]", "#87CEEB"
         return "[NOT ENCRYPTED]", "#FFB6C1"
     except Exception:

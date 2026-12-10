@@ -295,9 +295,9 @@ def get_roblox_processes(
 
     processes: dict[int, tuple[float, psutil.Process]] = {}
     try:
-        process_iter = psutil.process_iter(
-            ["pid", "name", "create_time"],
-        )
+        # Only the name for every process (cheap); the start time, which costs a few ms
+        # per process on Windows, is read for Roblox clients alone.
+        process_iter = psutil.process_iter(["pid", "name"])
         for process in process_iter:
             try:
                 process_name = (process.info.get("name") or "").lower()
@@ -310,10 +310,7 @@ def get_roblox_processes(
                 if not is_valid_roblox_game_client(pid, process_name):
                     continue
 
-                create_time = process.info.get("create_time")
-                if create_time is None:
-                    create_time = process.create_time()
-                processes[pid] = (float(create_time), process)
+                processes[pid] = (float(process.create_time()), process)
             except (
                 OSError,
                 psutil.NoSuchProcess,

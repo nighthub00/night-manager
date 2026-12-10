@@ -445,7 +445,6 @@ class _Bridge(QObject):
     roblox_settings_applied = Signal(object) # OperationResult from Roblox settings apply
     roblox_settings_auto_applied = Signal(object) # OperationResult from Roblox settings Auto Apply
     console_wakeup = Signal()
-    client_count = Signal(int) # running Roblox clients from the sidebar counter
     charts_loaded = Signal(object) # dict payload from the Charts / game search worker
     chart_icon_ready = Signal(str, object) # (universe_id, png_bytes) from the game icon worker
     link_resolved = Signal(object) # dict payload from a pasted-link resolution worker
@@ -2473,7 +2472,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._bridge.presence_update.connect(self._on_presence_update)
         self._bridge.cookie_validated.connect(self._on_cookie_validated)
         self._bridge.console_wakeup.connect(self._drain_console_queue)
-        self._bridge.client_count.connect(self._on_client_count)
         if isinstance(sys.stdout, webhook.WebhookStdoutInterceptor):
             sys.stdout.set_console_wakeup(self._bridge.console_wakeup.emit)
         self._bridge.update_available.connect(self._on_update_available)
@@ -2535,6 +2533,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._last_signin_check = time.time()
         self._account_avatar_containers: dict[str, QWidget] = {}
         self._account_name_labels: dict[str, QLabel] = {}
+        self._account_live_labels: dict[str, QLabel] = {}
+        self._home_avatar_cache: dict[str, QPixmap] = {}
         self._account_rows: dict[str, QWidget] = {}
         self._placeholder_pixmaps: dict[int, QPixmap] = {}
 
@@ -3708,32 +3708,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._nav_collapsed = False
         self._nav_anim = None
         self._set_nav_collapsed(bool(actions.get_ui_setting("sidebar_collapsed", True)), animate=False)
-
-        self._client_count_timer = QTimer(self)
-        self._client_count_timer.setInterval(4000)
-        self._client_count_timer.timeout.connect(self._start_client_count)
-        self._client_count_timer.start()
-        QTimer.singleShot(800, self._start_client_count)
         return panel
-
-    def _start_client_count(self) -> None:
-        if getattr(self, "_client_count_busy", False):
-            return
-        self._client_count_busy = True
-
-        def _worker():
-            count = 0
-            try:
-                for proc in psutil.process_iter(["name"]):
-                    if (proc.info.get("name") or "").lower() == "robloxplayerbeta.exe":
-                        count += 1
-            except Exception:
-                pass
-            finally:
-                self._client_count_busy = False
-            self._bridge.client_count.emit(count)
-
-        threading.Thread(target=_worker, daemon=True, name="ClientCount").start()
 
     def _on_client_count(self, count: int) -> None:
         if hasattr(self, "_stat_clients_lbl"):
@@ -4474,9 +4449,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 key_text = ""
                 
                 char_text = event.text().upper()
-                if char_text and len(char_text) == 1 and char_text.isalpha():
-                    key_text = char_text
-                elif char_text and len(char_text) == 1 and char_text.isdigit():
+                if char_text and len(char_text) == 1 and char_text.isalpha() or char_text and len(char_text) == 1 and char_text.isdigit():
                     key_text = char_text
                 
                 if not key_text:
@@ -4556,7 +4529,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                     self._afk_key_btn.setText(self._afk_key.upper())
                 return True
 
-            elif event.type() == QEvent.MouseButtonPress:
+            if event.type() == QEvent.MouseButtonPress:
                 button = event.button()
 
                 mouse_map = {
@@ -6500,9 +6473,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._settings_index = []
         for page in range(content_stack.count()):
             for widget in content_stack.widget(page).findChildren(QWidget):
-                if isinstance(widget, (QCheckBox, QPushButton)):
-                    label = widget.text()
-                elif isinstance(widget, QLabel) and not widget.wordWrap():
+                if isinstance(widget, (QCheckBox, QPushButton)) or isinstance(widget, QLabel) and not widget.wordWrap():
                     label = widget.text()
                 else:
                     continue
@@ -8154,7 +8125,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             accounts=len(self.manager.accounts),
             flagged=flagged,
             clients=list(self._latest_clients),
-            game_names=dict(self._game_names),
+            game_names={**{str(g.get("place_id")): g.get("name", "") for g in actions.load_recent_games()
+                            if g.get("place_id") and g.get("name")}, **self._game_names},
             rejoin_active=sum(1 for w in self._ar_workers.values() if w.is_alive()),
             rejoin_configured=len(configs) if isinstance(configs, dict) else 0,
             memory_percent=mem_percent, memory_used_gb=used, memory_total_gb=total,
@@ -8166,6 +8138,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             favourites=favorites_mod.load_favorites(),
             countdown=self._countdown_text(),
             streamer=bool(actions.get_ui_setting("streamer_mode", False)),
+            avatar_for=self._home_avatar,
         )
 
     def _home_tick(self) -> None:
@@ -8176,6 +8149,43 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             page.update_data(self._home_data())
         except Exception as exc:
             print(f"[WARNING] Home: {type(exc).__name__}: {exc}")
+
+    def _update_account_live(self) -> None:
+        """What each account's client is doing, at the right end of its row in the list."""
+        labels = getattr(self, "_account_live_labels", {})
+        if not labels:
+            return
+        by_name = {c.get("username"): c for c in self._latest_clients if c.get("username")}
+        watched = {name for name, worker in self._ar_workers.items() if worker.is_alive()}
+        colors = {"in game": SUCCESS, "joining": WARN, "starting": WARN, "teleporting": WARN,
+                  "disconnected": DANGER}
+        for username, label in labels.items():
+            if not isValid(label):
+                continue
+            client = by_name.get(username)
+            parts, color = [], MUTED
+            if client:
+                state = "not responding" if client.get("hung") else client.get("state", "")
+                color = DANGER if client.get("hung") else colors.get(client.get("state", ""), MUTED)
+                game = self._game_names.get(str(client.get("place_id") or ""), "")
+                parts.append(game[:28] + ("…" if len(game) > 28 else "") if game and state == "in game" else state)
+            if username in watched:
+                parts.append("Auto-Rejoin")
+            text = "  ·  ".join(p for p in parts if p)
+            if text != label.text():
+                label.setText(text)
+                label.setStyleSheet(f"color: {color}; font-size: 11px;")
+                label.setVisible(bool(text))
+
+    def _home_avatar(self, username: str):
+        if username in self._home_avatar_cache:
+            return self._home_avatar_cache[username]
+        data = self.manager.accounts.get(username)
+        user_id = str(data.get("user_id") or "") if isinstance(data, dict) else ""
+        raw = avatars.load_cached_bytes(user_id) if user_id and user_id != "0" else None
+        pix = self._make_circular_pixmap(raw, 28) if raw else self._make_placeholder_pixmap(28)
+        self._home_avatar_cache[username] = pix
+        return pix
 
     # Games: Discover and Servers share the selected game and the Join with list
 
@@ -9412,7 +9422,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         ITEM_H = AV + 6
 
         if not self._ar_configs:
-            empty = QListWidgetItem("No accounts monitored, Press Add Account.")
+            empty = QListWidgetItem("No accounts watched yet. Press Add Account to pick the ones to keep in game.")
             empty.setForeground(QColor(MUTED))
             empty.setFlags(empty.flags() & ~Qt.ItemFlag.ItemIsSelectable)
             self._ar_list.addItem(empty)
@@ -10258,6 +10268,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._invalid_badges.clear()
         self._account_avatar_containers.clear()
         self._account_name_labels.clear()
+        self._account_live_labels.clear()
+        QTimer.singleShot(0, self._update_account_live)
         self._standing_tags.clear()
         self._account_rows.clear()
         account_items = list(self.manager.accounts.items())
@@ -10395,6 +10407,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 self._activity_labels[username] = (ram_lbl, cpu_lbl)
                 activity_container.setVisible(username in self._activity_snapshot)
             row_lay.addStretch(1)
+            live_lbl = QLabel("")
+            live_lbl.setVisible(False)
+            row_lay.addWidget(live_lbl)
+            self._account_live_labels[username] = live_lbl
             row.setFixedHeight(ITEM_H)
 
             if flagged:
@@ -11271,6 +11287,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     def _on_clients_update(self, clients: list) -> None:
         self._latest_clients = list(clients)
+        self._on_client_count(len(clients))   # the sidebar's RUNNING count
+        self._update_account_live()
         self._taskbar_tick(clients)
         for client in clients:
             place = str(client.get("place_id") or "")
@@ -15000,6 +15018,15 @@ def _recover_app_signup() -> None:
         print(f"[Account Creator] Restore check failed: {type(exc).__name__}: {exc}")
 
 
+def _clean_obsolete() -> None:
+    try:
+        from features import obsolete
+
+        obsolete.clean()
+    except Exception as exc:
+        print(f"[WARNING] Leftover cleanup: {type(exc).__name__}: {exc}")
+
+
 def _sweep_stale_temp_files() -> None:
     try:
         updater_mod.cleanup_stale_update_dirs()
@@ -15033,6 +15060,7 @@ def main(icon_path: str | None = None) -> int:
             )
         return 0
     threading.Thread(target=_sweep_stale_temp_files, daemon=True, name="TempSweep").start()
+    threading.Thread(target=_clean_obsolete, daemon=True, name="ObsoleteSweep").start()
 
     password = None
     try:
