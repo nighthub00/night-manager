@@ -129,6 +129,8 @@ import features.taskbar as taskbar_mod
 from utils.command_palette import CommandPalette, PaletteItem
 from utils.command_palette import score as command_palette_score
 from utils.home_page import HomeData, HomePage
+from utils.home_page import greeting as home_greeting
+from utils.home_page import summary_line as home_summary
 from utils.servers_page import ServersPage
 import features.vault_throttle as vault_throttle_mod
 import features.themes as themes_mod
@@ -2401,7 +2403,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if self._automation_last not in AUTOMATION_PAGES:
             self._automation_last = 1
         self._page_names = {
-            0: "Accounts",
+            0: "Home",
             1: "Auto-Rejoin",
             2: "Anti AFK",
             3: "Multi Roblox",
@@ -2413,7 +2415,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             10: "Home",
         }
         self._page_subtitles = {
-            0: "Launch, organize and manage your Roblox accounts",
+            0: "Your accounts, games and what's running",
             1: "Put accounts back in their servers when they drop out",
             2: "Keep every client active while you are away",
             3: "Run several Roblox clients side by side",
@@ -2421,9 +2423,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             5: "Live log output from every feature",
             6: f"{APP_NAME} by NightHub",
             7: "Secure your saved accounts before you start",
-            8: "Find a game, pick a server, join it with any accounts",
             9: "Every running client, live: what it is doing and what it uses",
-            10: "Everything at a glance",
         }
         self._window_grid_hotkey_registered = False
         self._window_grid_hotkey_hwnd = 0
@@ -2502,7 +2502,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._charts_search_request = 0
         self._charts_loading_sorts = False
         self._charts_game: dict | None = None
-        self._charts_checked: set[str] | None = None
         self._chart_icons: dict[str, tuple[QPixmap, QPixmap]] = {}
 
         # Account Activity Monitor
@@ -2587,7 +2586,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._page_stack.setCurrentIndex(7)
             self._set_page_header(7)
         else:
-            QTimer.singleShot(0, lambda: self._show_page(10))
+            QTimer.singleShot(0, lambda: self._show_page(0))
 
         self._bridge.game_name_ready.connect(self._game_name_label.setText)
 
@@ -2807,6 +2806,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 min-height: 30px; max-height: 30px; min-width: 38px; max-width: 38px; padding: 0;
             }}
             QPushButton#titleButton:hover {{ background: {HOVER}; }}
+            QPushButton#searchPill {{
+                background: {CARD}; border: 1px solid {LINE}; border-radius: 8px; color: {MUTED};
+                min-height: 30px; max-height: 30px; padding: 0 10px 0 8px; text-align: left; font-size: 12px;
+            }}
+            QPushButton#searchPill:hover {{ border-color: #2E3139; color: {TEXT}; }}
             QPushButton#closeButton:hover {{ background: {DANGER}; }}
 
             /* Sidebar */
@@ -2902,22 +2906,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 background: {FG_ACCENT}; border: 1px solid {FG_ACCENT}; image: url({check});
             }}
             QListWidget#chartList {{ background: transparent; border: 0; padding: 0; }}
-            QListWidget#chartAccounts::item {{ min-height: 30px; }}
-            QListWidget#chartAccounts::indicator {{
-                width: 15px; height: 15px; border-radius: 4px;
-                border: 1px solid #3A3D46; background: {INPUT};
-            }}
-            QListWidget#chartAccounts::indicator:checked {{
-                background: {FG_ACCENT}; border: 1px solid {FG_ACCENT}; image: url({check});
-            }}
-            QFrame#chartStat {{ background: {INPUT}; border: 1px solid {LINE}; border-radius: 8px; }}
-            QLabel#chartStatValue {{
-                color: {TEXT}; font-family: {DISPLAY_FONT}; font-size: 15px; font-weight: 600;
-                background: transparent;
-            }}
-            QLabel#chartStatLabel {{
-                color: {FAINT}; font-size: 10px; font-weight: 600; letter-spacing: 0.5px; background: transparent;
-            }}
             QLabel#chartIcon {{ background: {SELECT}; border-radius: 10px; }}
             QHeaderView::section {{
                 background: transparent; color: {FAINT}; border: 0;
@@ -3052,9 +3040,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             4: self._build_settings_panel,
             5: self._build_console_panel,
             6: self._build_donations_panel,
-            8: self._build_charts_panel,
             9: self._build_clients_panel,
-            10: self._build_home_panel,
         }
 
         for index, page_name in self._page_names.items():
@@ -3068,14 +3054,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._page_hosts[index] = host
             self._page_stack.addWidget(host)
 
-        _accounts_page = QWidget()
-        _acc_lay = QHBoxLayout(_accounts_page)
-        _acc_lay.setContentsMargins(10, 4, 10, 10)
-        _acc_lay.setSpacing(14)
-        _acc_lay.addWidget(self._build_center_panel(), 1)
-        _acc_lay.addWidget(self._build_right_panel())
-
-        self._page_hosts[0].set_page(_accounts_page)
+        self._page_hosts[0].set_page(self._build_home_panel())
         self._page_hosts[1].set_page(self._build_auto_rejoin_panel())
         # Short settings cards: sized to their content instead of filling the page.
         self._page_hosts[2].set_page(_top_aligned(self._build_anti_afk_panel()))
@@ -3288,15 +3267,18 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._page_subtitle_lbl.setText(self._page_subtitles.get(index, ""))
 
     def _show_page(self, index: int) -> None:
-        was_built = index in self._built_pages
+        if index in self._MERGED_PAGES:
+            pane = self._MERGED_PAGES[index]
+            self._show_page(0)
+            if pane in ("discover", "servers"):
+                self._show_games_tab(pane)
+            return
         self._ensure_page_built(index)
         self._page_stack.setCurrentIndex(index)
         self._set_page_header(index)
         nav_btn = getattr(self, "_nav_btn_by_page", {}).get(index)
         if nav_btn is not None and not nav_btn.isChecked():
             nav_btn.setChecked(True)
-        if index == 8 and was_built:
-            self._charts_on_shown()
         if index in self._detached_windows:
             self._show_detached_page(index)
         # Pictures are drawn over the window by Windows: hide them with the page.
@@ -3315,8 +3297,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                     self._start_chromium_status_check()
                 elif index == 5:
                     self._drain_console_queue()
-                elif index == 8:
-                    self._charts_on_shown()
 
     def _show_page_context_menu(self, index: int, global_pos: QPoint) -> None:
         menu = QMenu(self)
@@ -3474,6 +3454,16 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         lay.addWidget(self._automation_strip, 0, Qt.AlignmentFlag.AlignVCenter)
         lay.addSpacing(14)
 
+        search = QPushButton("  Search anything          Ctrl K")
+        search.setObjectName("searchPill")
+        search.setIcon(_svg_icon("search", MUTED, size=13))
+        search.setIconSize(QSize(13, 13))
+        search.setCursor(Qt.CursorShape.PointingHandCursor)
+        search.setToolTip("Pages, actions, settings, accounts and favourites")
+        search.clicked.connect(self._show_command_palette)
+        lay.addWidget(search, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addSpacing(12)
+
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 6, 0, 0)
         buttons.setSpacing(2)
@@ -3540,6 +3530,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     # Left nav panel
     _NAV_WIDE = 232
+    # Stack slots of the old Games and Home pages: both open Home now (Games on Discover)
+    _MERGED_PAGES = {8: "discover", 10: ""}
     _NAV_NARROW = 72 # 14px margins + a 44px column that fits the 40px logo and nav icons
 
     def _build_nav_panel(self) -> QFrame:
@@ -3578,10 +3570,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         _NAV = [
             ("MANAGE", None, None),
-            ("Home", "home", 10),
-            ("Accounts", "accounts", 0),
+            ("Home", "home", 0),
             ("Clients", "clients", 9),
-            ("Games", "chart", 8),
             ("Automation", "bolt", 1),
             ("SYSTEM", None, None),
             ("Settings", "settings", 4),
@@ -8037,7 +8027,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             lambda result: self._bridge.chromium_done.emit(result),
         )
 
-    # Home, the Games tab (Discover + Servers), settings search and toasts
+    # Home (accounts and the Play / Discover / Servers / Live dock), settings search and toasts
 
     def _toast(self, text: str, kind: str = "ok") -> None:
         """A short note at the bottom of the window that goes away by itself."""
@@ -8071,22 +8061,45 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     def _build_home_panel(self) -> QWidget:
         colors = {
-            "text": TEXT, "muted": MUTED, "faint": FAINT, "line": LINE, "card": CARD,
+            "text": TEXT, "muted": MUTED, "faint": FAINT, "line": LINE, "card": CARD, "hover": HOVER,
             "accent": FG_ACCENT, "accent_text": ACCENT_TEXT, "ok": SUCCESS, "warn": WARN, "danger": DANGER,
         }
-        self._home_page = HomePage(colors=colors, actions={
-            "go": self._show_page,
-            "settings": self._open_settings,
-            "join_favourite": lambda f: self._join_favourite(f, self._get_selected_usernames()),
-            "palette": self._show_command_palette,
-            "games": lambda: self._show_page(8),
-            "tile": self._on_clients_tile,
-            "minimize": lambda: self._show_all_clients(win32con.SW_MINIMIZE),
-            "restore": lambda: self._show_all_clients(win32con.SW_RESTORE),
-            "stop_all": lambda: self._stop_everything(confirm=True),
-            "focus_client": self._focus_client,
-            "activity": self._show_activity_log,
-        })
+        accounts_card = self._build_center_panel()
+        play = self._build_right_panel()
+        games = self._build_games_pane()
+        self._home_split_timer = QTimer(self)
+        self._home_split_timer.setSingleShot(True)
+        self._home_split_timer.setInterval(600)
+        self._home_split_timer.timeout.connect(
+            lambda: actions.save_ui_setting("home_split", self._home_page.splitter.sizes()))
+        self._home_page = HomePage(
+            colors=colors,
+            accounts=accounts_card,
+            panes=[("play", "Play", play), ("discover", "Discover", games), ("servers", "Servers", games)],
+            actions={
+                "accounts": lambda: self._account_search.setFocus(),
+                "clients": lambda: self._show_page(9),
+                "rejoin": lambda: self._show_page(1),
+                "performance": lambda: self._open_settings(6),
+                "tile": self._on_clients_tile,
+                "minimize": lambda: self._show_all_clients(win32con.SW_MINIMIZE),
+                "restore": lambda: self._show_all_clients(win32con.SW_RESTORE),
+                "stop_all": lambda: self._stop_everything(confirm=True),
+                "focus_client": self._focus_client,
+                "activity": self._show_activity_log,
+                "split_changed": lambda _sizes: self._home_split_timer.start(),
+            },
+        )
+        split = actions.get_ui_setting("home_split", None)
+        if isinstance(split, list) and len(split) == 2 and all(isinstance(v, int) and v > 0 for v in split):
+            self._home_page.splitter.setSizes(split)
+        else:
+            self._home_page.splitter.setSizes([640, 420])
+        self._home_page.pane_changed.connect(self._on_home_pane)
+        pane = actions.get_ui_setting("home_pane", "play")
+        if pane in ("discover", "live"):
+            QTimer.singleShot(0, lambda: self._home_page.show_pane(pane))
+        self._account_list.itemSelectionChanged.connect(self._update_chart_join_button)
         self._home_timer = QTimer(self)
         self._home_timer.setInterval(2000)
         self._home_timer.timeout.connect(self._home_tick)
@@ -8135,7 +8148,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             memory_held=(why[:1].upper() + why[1:] + ": Auto-Rejoin waits.") if held else "",
             activity=activity_log_mod.entries(since=time.time() - 3 * 86400)[:30],
             activity_labels=dict(activity_log_mod.KINDS),
-            favourites=favorites_mod.load_favorites(),
             countdown=self._countdown_text(),
             streamer=bool(actions.get_ui_setting("streamer_mode", False)),
             avatar_for=self._home_avatar,
@@ -8146,7 +8158,13 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if page is None or not page.isVisible():
             return
         try:
-            page.update_data(self._home_data())
+            data = self._home_data()
+            page.update_data(data)
+            subtitle = f"{home_greeting(time.localtime().tm_hour)}  ·  {home_summary(data)}"
+            if subtitle != self._page_subtitles.get(0):
+                self._page_subtitles[0] = subtitle
+                if self._page_stack.currentIndex() == 0:
+                    self._page_subtitle_lbl.setText(subtitle)
         except Exception as exc:
             print(f"[WARNING] Home: {type(exc).__name__}: {exc}")
 
@@ -8189,12 +8207,28 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     # Games: Discover and Servers share the selected game and the Join with list
 
+    def _show_home_pane(self, key: str) -> None:
+        if self._page_stack.currentIndex() != 0:
+            self._show_page(0)
+        if self._home_page.pane != key:
+            self._home_page.show_pane(key)     # calls _on_home_pane
+        else:
+            self._on_home_pane(key)
+
+    def _on_home_pane(self, key: str) -> None:
+        if key in ("play", "discover", "live"):
+            actions.save_ui_setting("home_pane", key)
+        if key in ("discover", "servers"):
+            self._enter_games_tab(key)
+
     def _show_games_tab(self, key: str) -> None:
-        if key not in ("discover", "servers") or not hasattr(self, "_games_stack"):
-            return
+        if key in ("discover", "servers"):
+            self._show_home_pane(key)
+
+    def _enter_games_tab(self, key: str) -> None:
         self._games_tab = key
-        self._games_tab_btns[key].setChecked(True)
         self._games_stack.setCurrentIndex(0 if key == "discover" else 1)
+        self._charts_on_shown()
         if key == "servers":
             place = str((self._charts_game or {}).get("place_id", ""))
             if place != self._games_servers.place or not self._games_servers.tree.topLevelItemCount():
@@ -8219,7 +8253,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     def _join_server(self, usernames: list[str], place: str, job: str) -> None:
         if not usernames:
-            _show_error(self, "No accounts ticked", "Tick at least one account under Join with.")
+            _show_error(self, "No accounts selected", "Select at least one account in the list on the left.")
             return
         if not self._guard_invalid(usernames) or not self._confirm_launch("this server", usernames):
             return
@@ -8228,7 +8262,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         actions.join_job_id(self.manager, usernames, place, job, on_done=self._emit_launch_done)
 
     def _games_show_place(self, place_id: str, tab: str = "servers") -> None:
-        """Opens the Games tab on a place (looked up so the side panel can show it)."""
+        """Opens Discover or Servers on a place (looked up so the game footer can show it)."""
         place_id = str(place_id or "").strip()
         self._show_page(8)
         if not place_id.isdigit():
@@ -8312,6 +8346,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
     def _palette_items(self) -> list[PaletteItem]:
         items: list[PaletteItem] = []
         for index, name in sorted(self._page_names.items()):
+            if index in self._MERGED_PAGES:
+                continue
             items.append(PaletteItem(f"Go to {name}", "Page", lambda i=index: self._show_page(i),
                                      self._page_subtitles.get(index, "")))
         for name, page in self._SETTINGS_CATEGORY_PAGES:
@@ -8321,7 +8357,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             ("Join the game in the Play box", self._on_join_place, "launch play start"),
             ("Paste a link from the clipboard", lambda: self._on_paste_anywhere(quiet=False), "url join"),
             ("Servers of the game in the Play box", self._open_servers_for_play_box, "server browser job"),
-            ("Find a game", lambda: (self._show_page(8), self._show_games_tab("discover")), "charts search trending"),
+            ("Find a game", lambda: self._show_games_tab("discover"), "charts search trending discover"),
+            ("Running clients and recent activity", lambda: self._show_home_pane("live"), "live lately"),
             ("Stop All: close every client and stop Auto-Rejoin", lambda: self._stop_everything(confirm=True),
              "panic kill"),
             ("Close all clients", lambda: self._confirm_then(
@@ -8388,7 +8425,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             if not quiet:
                 _show_info(self, "Paste a Link", "The clipboard has no Roblox link or place ID.")
             return
-        self._show_page(0)
+        self._show_home_pane("play")
         self._place_id_edit.setCurrentText(text)
         self._place_id_edit.setFocus()
         print(f"[INFO] Pasted {launch_target_mod.describe(parsed)}: pick accounts and press Join")
@@ -9961,16 +9998,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     def _build_right_panel(self) -> QFrame: # Right panel actions
         panel = QFrame()
-        panel.setObjectName("rightPanel")
-        panel.setFixedWidth(290)
+        panel.setObjectName("playPane")
+        panel.setStyleSheet("QFrame#playPane { background: transparent; border: 0; }")
 
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
-
-        title = QLabel("Launch")
-        title.setObjectName("sectionTitle")
-        lay.addWidget(title)
 
         # Current place label
         self._game_name_label = QLabel("")
@@ -10132,7 +10165,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         for label, icon_name, tip, slot in [
             ("Note", "note", "Edit the selected account's note", self._on_edit_note),
             ("Refresh", "refresh", "Reload the account list", self._refresh_account_list),
-            ("Home", "home", "Launch Roblox to the home page", self._on_launch_home),
+            ("Roblox Home", "home", "Launch Roblox to its home page, no game", self._on_launch_home),
         ]:
             btn = QPushButton(f" {label}")
             btn.setObjectName("ghost")
@@ -12735,48 +12768,25 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         )
 
     # Charts tab
-    def _build_charts_panel(self) -> QWidget:
-        page = QWidget()
-        page_lay = QHBoxLayout(page)
-        page_lay.setContentsMargins(10, 4, 10, 10)
-        page_lay.setSpacing(14)
-
-        card = QFrame()
-        card.setObjectName("card")
-        card_lay = QVBoxLayout(card)
-        card_lay.setContentsMargins(16, 10, 16, 14)
-        card_lay.setSpacing(10)
-        tabs = QFrame()
-        tabs.setObjectName("segmented")
-        tabs_lay = QHBoxLayout(tabs)
-        tabs_lay.setContentsMargins(0, 0, 0, 0)
-        tabs_lay.setSpacing(4)
-        tab_group = QButtonGroup(tabs)
-        tab_group.setExclusive(True)
-        self._games_tab_btns: dict[str, QPushButton] = {}
+    def _build_games_pane(self) -> QWidget:
+        """Discover (Roblox charts and game search) and Servers, sharing the game footer.
+        Both join with the accounts selected in the list on the left."""
+        pane = QWidget()
+        pane.setStyleSheet(".QWidget { background: transparent; }")
+        pane_lay = QVBoxLayout(pane)
+        pane_lay.setContentsMargins(0, 0, 0, 0)
+        pane_lay.setSpacing(10)
         self._games_tab = "discover"
-        for key, label in (("discover", "Discover"), ("servers", "Servers")):
-            seg = QPushButton(label)
-            seg.setObjectName("segment")
-            seg.setCheckable(True)
-            seg.setCursor(Qt.CursorShape.PointingHandCursor)
-            seg.clicked.connect(lambda _=False, k=key: self._show_games_tab(k))
-            tab_group.addButton(seg)
-            tabs_lay.addWidget(seg)
-            self._games_tab_btns[key] = seg
-        tabs_row = QHBoxLayout()
-        tabs_row.addWidget(tabs)
-        tabs_row.addStretch(1)
-        card_lay.addLayout(tabs_row)
+
         discover = QWidget()
         discover.setStyleSheet(".QWidget { background: transparent; }")
         lay = QVBoxLayout(discover)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(8)
 
         header = QHBoxLayout()
         header.setSpacing(8)
-        self._chart_title_lbl = QLabel("Top Trending")
+        self._chart_title_lbl = QLabel("Games")
         self._chart_title_lbl.setObjectName("sectionTitle")
         header.addWidget(self._chart_title_lbl)
         self._chart_count_lbl = QLabel("0")
@@ -12789,22 +12799,22 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         lay.addLayout(header)
 
         controls = QHBoxLayout()
-        controls.setSpacing(8)
+        controls.setSpacing(6)
         self._chart_sort_combo = QComboBox()
-        self._chart_sort_combo.setMinimumWidth(210)
+        self._chart_sort_combo.setMinimumWidth(120)
         self._chart_sort_combo.setToolTip("Which Roblox chart to show")
         self._chart_sort_combo.currentIndexChanged.connect(self._on_chart_sort_changed)
-        controls.addWidget(self._chart_sort_combo)
+        controls.addWidget(self._chart_sort_combo, 2)
 
         self._chart_search = QLineEdit()
         self._chart_search.setObjectName("searchField")
-        self._chart_search.setPlaceholderText("Search games or paste a Place ID")
+        self._chart_search.setPlaceholderText("Search games or a Place ID")
         self._chart_search.setToolTip("Type a game name, or paste a Place ID or a roblox.com/games link")
         self._chart_search.setClearButtonEnabled(True)
         self._chart_search.addAction(_svg_icon("search", MUTED), QLineEdit.ActionPosition.LeadingPosition)
         self._chart_search.textChanged.connect(lambda _text: self._chart_search_timer.start())
         self._chart_search.returnPressed.connect(self._run_chart_search)
-        controls.addWidget(self._chart_search, 1)
+        controls.addWidget(self._chart_search, 3)
 
         refresh_btn = QPushButton()
         refresh_btn.setObjectName("ghost")
@@ -12840,7 +12850,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._chart_columns = _ListColumns(self._chart_list, 280, self)
         lay.addWidget(self._chart_list, 1)
         self._games_servers = ServersPage(
-            embedded=True,
             place_text=lambda: str((self._charts_game or {}).get("place_id", "")),
             selected=self._chart_checked_usernames,
             cookie_for=self._cookie_of_first,
@@ -12851,38 +12860,33 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._games_stack.setStyleSheet("QStackedWidget { background: transparent; }")
         self._games_stack.addWidget(discover)
         self._games_stack.addWidget(self._games_servers)
-        card_lay.addWidget(self._games_stack, 1)
-        page_lay.addWidget(card, 1)
-        page_lay.addWidget(self._build_chart_side_panel())
+        pane_lay.addWidget(self._games_stack, 1)
+        pane_lay.addWidget(self._build_game_footer())
         self._games_servers.server_changed.connect(self._update_chart_join_button)
-        self._games_tab_btns["discover"].setChecked(True)
         self._update_chart_detail()
-        return page
+        return pane
 
-    def _build_chart_side_panel(self) -> QFrame:
-        panel = QFrame()
-        panel.setObjectName("rightPanel")
-        panel.setFixedWidth(300)
-        lay = QVBoxLayout(panel)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
-
-        title = QLabel("Selected game")
-        title.setObjectName("sectionTitle")
-        lay.addWidget(title)
+    def _build_game_footer(self) -> QFrame:
+        """The picked game under Discover and Servers: what it is, and the ways to play it."""
+        footer = QFrame()
+        footer.setObjectName("gameFooter")
+        footer.setStyleSheet(f"QFrame#gameFooter {{ border: 0; border-top: 1px solid {LINE}; background: transparent; }}")
+        lay = QVBoxLayout(footer)
+        lay.setContentsMargins(0, 12, 0, 0)
+        lay.setSpacing(10)
 
         head = QHBoxLayout()
         head.setSpacing(12)
         self._chart_icon_lbl = QLabel()
         self._chart_icon_lbl.setObjectName("chartIcon")
-        self._chart_icon_lbl.setFixedSize(72, 72)
+        self._chart_icon_lbl.setFixedSize(52, 52)
         head.addWidget(self._chart_icon_lbl, 0, Qt.AlignmentFlag.AlignTop)
         names = QVBoxLayout()
-        names.setSpacing(3)
+        names.setSpacing(2)
         self._chart_name_lbl = QLabel()
         self._chart_name_lbl.setObjectName("gameName")
-        self._chart_name_lbl.setWordWrap(True)
         self._chart_name_lbl.setStyleSheet("font-size: 13px;")
+        self._chart_name_lbl.setTextFormat(Qt.TextFormat.PlainText)
         names.addWidget(self._chart_name_lbl)
         self._chart_meta_lbl = QLabel()
         self._chart_meta_lbl.setObjectName("fieldLabel")
@@ -12890,33 +12894,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         names.addWidget(self._chart_meta_lbl)
         names.addStretch(1)
         head.addLayout(names, 1)
-        lay.addLayout(head)
-
-        stats = QHBoxLayout()
-        stats.setSpacing(8)
-        self._chart_stat_values: dict[str, QLabel] = {}
-        for key, caption in (("playing", "PLAYING"), ("rating", "LIKED")):
-            cell = QFrame()
-            cell.setObjectName("chartStat")
-            cell_lay = QVBoxLayout(cell)
-            cell_lay.setContentsMargins(12, 7, 12, 7)
-            cell_lay.setSpacing(0)
-            value = QLabel("-")
-            value.setObjectName("chartStatValue")
-            label = QLabel(caption)
-            label.setObjectName("chartStatLabel")
-            cell_lay.addWidget(value)
-            cell_lay.addWidget(label)
-            stats.addWidget(cell, 1)
-            self._chart_stat_values[key] = value
-        lay.addLayout(stats)
-
-        place_row = QHBoxLayout()
-        place_row.setSpacing(6)
-        self._chart_place_lbl = QLabel()
-        self._chart_place_lbl.setObjectName("fieldLabel")
-        self._chart_place_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        place_row.addWidget(self._chart_place_lbl, 1)
         self._chart_copy_btn = QPushButton()
         self._chart_copy_btn.setObjectName("ghost")
         self._chart_copy_btn.setIcon(_svg_icon("copy", MUTED, size=13))
@@ -12925,54 +12902,35 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._chart_copy_btn.setToolTip("Copy Place ID")
         self._chart_copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._chart_copy_btn.clicked.connect(self._on_chart_copy_place_id)
-        place_row.addWidget(self._chart_copy_btn)
-        lay.addLayout(place_row)
+        head.addWidget(self._chart_copy_btn, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addLayout(head)
 
-        lay.addSpacing(4)
-        accounts_header = QHBoxLayout()
-        accounts_header.setSpacing(10)
-        accounts_lbl = QLabel("Join with")
-        accounts_lbl.setObjectName("fieldLabel")
-        accounts_header.addWidget(accounts_lbl)
-        accounts_header.addStretch(1)
-        for text, checked in (("All", True), ("None", False)):
-            link = QPushButton(text)
-            link.setObjectName("linkButton")
-            link.setCursor(Qt.CursorShape.PointingHandCursor)
-            link.clicked.connect(lambda _=False, c=checked: self._set_all_chart_accounts(c))
-            accounts_header.addWidget(link)
-        lay.addLayout(accounts_header)
-
-        self._chart_accounts = QListWidget()
-        self._chart_accounts.setObjectName("chartAccounts")
-        self._chart_accounts.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self._chart_accounts.setIconSize(QSize(20, 20))
-        self._chart_accounts.setMinimumHeight(90)
-        self._chart_accounts.itemClicked.connect(self._on_chart_account_clicked)
-        lay.addWidget(self._chart_accounts, 1)
-
+        join_row = QHBoxLayout()
+        join_row.setSpacing(6)
         self._chart_join_btn = QPushButton("  Join Game")
         self._chart_join_btn.setObjectName("primary")
         self._chart_join_btn.setIcon(_svg_icon("play", INK, size=14))
         self._chart_join_btn.setMinimumHeight(36)
         self._chart_join_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._chart_join_btn.clicked.connect(self._on_charts_join)
-        lay.addWidget(self._chart_join_btn)
-        self._chart_servers_btn = QPushButton("  Pick a Server")
+        join_row.addWidget(self._chart_join_btn, 1)
+        self._chart_servers_btn = QPushButton("  Servers")
         self._chart_servers_btn.setObjectName("ghost")
         self._chart_servers_btn.setIcon(_svg_icon("search", MUTED, size=14))
+        self._chart_servers_btn.setMinimumHeight(36)
         self._chart_servers_btn.setToolTip("This game's public servers: players, room, ping and FPS")
         self._chart_servers_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._chart_servers_btn.clicked.connect(
             lambda: self._show_games_tab("discover" if self._games_tab == "servers" else "servers")
         )
-        lay.addWidget(self._chart_servers_btn)
+        join_row.addWidget(self._chart_servers_btn)
+        lay.addLayout(join_row)
 
         quick = QHBoxLayout()
         quick.setSpacing(6)
         self._chart_action_btns: list[QPushButton] = []
         for label, icon_name, tip, slot in (
-            ("Launch", "accounts", "Put this game in the Accounts page's Launch panel", self._on_chart_use_in_launch),
+            ("Play box", "accounts", "Put this game in the Play box", self._on_chart_use_in_launch),
             ("Favorite", "star", "Save this game to the Place ID favorites", self._on_chart_add_favorite),
             ("Roblox", "external", "Open the game page on roblox.com", self._on_chart_open_web),
         ):
@@ -12985,10 +12943,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             quick.addWidget(btn, 1)
             self._chart_action_btns.append(btn)
         lay.addLayout(quick)
-        return panel
+        return footer
 
     def _charts_on_shown(self) -> None:
-        self._charts_refresh_accounts()
+        self._update_chart_join_button()
         stale = time.time() - self._charts_loaded_at > 5 * 60
         if (not self._charts_sorts or stale) and not self._charts_loading_sorts:
             self._charts_load()
@@ -13065,10 +13023,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         sort = next((s for s in self._charts_sorts if s["id"] == sort_id), None)
         if sort is None:
             if not getattr(self, "_charts_loading_sorts", False):
-                self._chart_title_lbl.setText("Charts")
+                self._chart_title_lbl.setText("Games")
                 self._show_chart_games([], "Charts are not loaded yet. Press Refresh.")
             return
-        self._chart_title_lbl.setText(sort["name"])
+        self._chart_title_lbl.setText("Games")    # the chart's name is in the box below
         self._show_chart_games(sort["games"], "This chart is empty right now.")
 
     def _on_chart_sort_changed(self, _index: int) -> None:
@@ -13143,71 +13101,28 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._update_chart_join_button()
         if game is None:
             self._chart_icon_lbl.clear()
-            self._chart_name_lbl.setText("No game selected")
-            self._chart_meta_lbl.setText("Pick a game from the chart or search for one.")
-            for value in self._chart_stat_values.values():
-                value.setText("-")
-            self._chart_place_lbl.setText("")
+            self._chart_name_lbl.setText("No game picked")
+            self._chart_meta_lbl.setText("Pick one from the chart, or search for it.")
             return
         icons = self._chart_icons.get(game["universe_id"])
         if icons:
-            self._chart_icon_lbl.setPixmap(icons[1])
+            self._chart_icon_lbl.setPixmap(icons[1].scaled(
+                52, 52, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         else:
             self._chart_icon_lbl.clear()
-        self._chart_name_lbl.setText(game["name"])
-        self._chart_meta_lbl.setText("  ·  ".join(p for p in (game.get("genre"), game.get("maturity")) if p))
-        self._chart_stat_values["playing"].setText(charts_mod.format_count(game["playing"]))
+        name = game["name"]
+        self._chart_name_lbl.setText(name if len(name) <= 40 else name[:39] + "…")
+        self._chart_name_lbl.setToolTip(name)
         rating = charts_mod.rating_percent(game)
-        self._chart_stat_values["rating"].setText(f"{rating}%" if rating is not None else "-")
-        self._chart_place_lbl.setText(f"Place ID  {game['place_id']}")
-
-    def _charts_refresh_accounts(self) -> None:
-        if not hasattr(self, "_chart_accounts"):
-            return
-        usernames = list(self.manager.accounts.keys())
-        if self._charts_checked is None:
-            self._charts_checked = set(self._get_selected_usernames())
-        self._charts_checked &= set(usernames)
-        self._chart_accounts.clear()
-        if not usernames:
-            item = QListWidgetItem("No accounts yet")
-            item.setFlags(Qt.ItemFlag.NoItemFlags)
-            self._chart_accounts.addItem(item)
-        for username in usernames:
-            item = QListWidgetItem(f" {username}")
-            item.setData(Qt.ItemDataRole.UserRole, username)
-            # Not user-checkable on purpose: a click anywhere on the row toggles it once
-            item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            item.setCheckState(
-                Qt.CheckState.Checked if username in self._charts_checked else Qt.CheckState.Unchecked
-            )
-            data = self.manager.accounts.get(username)
-            user_id = str(data.get("user_id") or "") if isinstance(data, dict) else ""
-            avatar = avatars.load_cached_bytes(user_id) if user_id and user_id != "0" else None
-            pix = self._make_circular_pixmap(avatar, 20) if avatar else QPixmap()
-            item.setIcon(QIcon(pix if not pix.isNull() else self._make_placeholder_pixmap(20)))
-            self._chart_accounts.addItem(item)
-        self._update_chart_join_button()
-
-    def _on_chart_account_clicked(self, item: QListWidgetItem) -> None:
-        username = item.data(Qt.ItemDataRole.UserRole)
-        if not username:
-            return
-        checked = item.checkState() != Qt.CheckState.Checked
-        item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
-        if checked:
-            self._charts_checked.add(username)
-        else:
-            self._charts_checked.discard(username)
-        self._update_chart_join_button()
-
-    def _set_all_chart_accounts(self, checked: bool) -> None:
-        self._charts_checked = set(self.manager.accounts.keys()) if checked else set()
-        self._charts_refresh_accounts()
+        facts = [f"{charts_mod.format_count(game['playing'])} playing"]
+        if rating is not None:
+            facts.append(f"{rating}% liked")
+        facts += [p for p in (game.get("genre"), game.get("maturity")) if p]
+        self._chart_meta_lbl.setText("  ·  ".join(facts))
+        self._chart_copy_btn.setToolTip(f"Copy Place ID {game['place_id']}")
 
     def _chart_checked_usernames(self) -> list[str]:
-        checked = self._charts_checked or set()
-        return [u for u in self.manager.accounts.keys() if u in checked]
+        return self._get_selected_usernames()
 
     def _update_chart_join_button(self) -> None:
         if not hasattr(self, "_chart_join_btn"):
@@ -13218,14 +13133,14 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         elif count == 1:
             text = "  Join with 1 account"
         else:
-            text = "  Join Game"
+            text = "  Select accounts on the left"
         on_servers = getattr(self, "_games_tab", "") == "servers"
-        if on_servers and hasattr(self, "_games_servers") and self._games_servers.current_job():
-            text = "  Join This Server" + (f" ({count})" if count else "")
+        if count and on_servers and hasattr(self, "_games_servers") and self._games_servers.current_job():
+            text = f"  Join This Server ({count})"
         self._chart_join_btn.setText(text)
         if hasattr(self, "_chart_servers_btn"):
-            self._chart_servers_btn.setText("  Back to Discover" if on_servers else "  Pick a Server")
-        self._chart_join_btn.setEnabled(self._charts_game is not None)
+            self._chart_servers_btn.setText("  Discover" if on_servers else "  Servers")
+        self._chart_join_btn.setEnabled(self._charts_game is not None and count > 0)
 
     def _on_charts_join(self) -> None:
         game = self._charts_game
@@ -13237,7 +13152,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._join_server(usernames, str(game["place_id"]), job)
             return
         if not usernames:
-            _show_error(self, "No accounts ticked", "Tick at least one account under Join with.")
+            _show_error(self, "No accounts selected", "Select at least one account in the list on the left.")
             return
         if not self._guard_invalid(usernames):
             return
@@ -13253,7 +13168,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         menu = QMenu(self)
         menu.addAction("Join", self._on_charts_join)
         menu.addAction("Pick a Server", lambda: self._show_games_tab("servers"))
-        menu.addAction("Use in Launch panel", self._on_chart_use_in_launch)
+        menu.addAction("Put in the Play box", self._on_chart_use_in_launch)
         menu.addSeparator()
         menu.addAction("Copy Place ID", self._on_chart_copy_place_id)
         menu.addAction("Add to favorites", self._on_chart_add_favorite)
@@ -13266,7 +13181,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         # A private link from another game would send the join to the wrong server
         self._private_server_edit.setCurrentText("")
         self._place_id_edit.setCurrentText(self._charts_game["place_id"])
-        self._show_page(0)
+        self._show_home_pane("play")
 
     def _on_chart_copy_place_id(self) -> None:
         if self._charts_game is not None:

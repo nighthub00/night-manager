@@ -3,4 +3,4 @@ Application version information.
 """
 
 APP_NAME = "NIGHT MANAGER"
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.9.0"

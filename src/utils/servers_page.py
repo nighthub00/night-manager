@@ -1,11 +1,10 @@
 """
 utils/servers_page.py
-Servers view of the Games tab: the public servers of the selected game (players, room,
-ping, frame rate), sorted and filtered, and a join that sends the ticked accounts to one.
+Servers pane of Home: the public servers of the game picked in Discover (players, room,
+ping, frame rate), sorted and filtered. The game footer's Join button, or a double-click,
+sends the accounts selected on the left to the picked server.
 
-The view asks the main window for what it needs through callbacks, so it doesn't import ui.
-Embedded (the Games tab) it has no card or place box of its own: the game is the one picked
-in Discover, and the side panel's Join button joins the picked server.
+The pane asks the main window for what it needs through callbacks, so it doesn't import ui.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ from typing import Callable
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QApplication, QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLabel,
     QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -42,10 +41,8 @@ class ServersPage(QWidget):
 
     def __init__(self, *, place_text: Callable[[], str], selected: Callable[[], list[str]],
                  cookie_for: Callable[[list[str]], str], join: Callable[[list[str], str, str], None],
-                 game_name: Callable[[str, Callable[[str], None]], None], embedded: bool = False,
-                 parent=None):
+                 game_name: Callable[[str, Callable[[str], None]], None], parent=None):
         super().__init__(parent)
-        self.embedded = embedded
         self._place_text = place_text
         self._selected = selected
         self._cookie_for = cookie_for
@@ -57,49 +54,33 @@ class ServersPage(QWidget):
         self._place = ""
         self._next = ""
         self._servers: list[dict] = []
+        self.setStyleSheet(".QWidget { background: transparent; }")
 
-        outer = QVBoxLayout(self)
-        outer.setSpacing(10)
-        if embedded:
-            outer.setContentsMargins(0, 0, 0, 0)
-            lay = outer
-        else:
-            outer.setContentsMargins(10, 4, 10, 10)
-            card = QFrame()
-            card.setObjectName("card")
-            outer.addWidget(card, 1)
-            lay = QVBoxLayout(card)
-            lay.setContentsMargins(16, 14, 16, 14)
-            lay.setSpacing(10)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+
+        self.title = QLabel("Pick a game in Discover first.")
+        self.title.setObjectName("sectionTitle")
+        lay.addWidget(self.title)
 
         top = QHBoxLayout()
-        self.place_edit = QLineEdit()
-        self.place_edit.setPlaceholderText("Place ID or game link (empty: the game in the Play box)")
-        self.place_edit.returnPressed.connect(self.refresh)
-        top.addWidget(self.place_edit, 1)
-        self.place_edit.setVisible(not embedded)
-        if embedded:
-            self.title_inline = QLabel("")
-            self.title_inline.setObjectName("sectionTitle")
-            top.addWidget(self.title_inline, 1)
+        top.setSpacing(6)
         self.sort_combo = QComboBox()
         self.sort_combo.addItem("Most players", server_list.SORT_MOST)
         self.sort_combo.addItem("Fewest players", server_list.SORT_FEWEST)
         self.sort_combo.currentIndexChanged.connect(lambda _i: self.refresh())
-        top.addWidget(self.sort_combo)
-        self.room_chk = QCheckBox("Room for the selected accounts")
+        top.addWidget(self.sort_combo, 1)
+        self.room_chk = QCheckBox("Room for all")
+        self.room_chk.setToolTip("Hide servers too full for every selected account")
         self.room_chk.setChecked(True)
         self.room_chk.toggled.connect(lambda _on: self._show())
         top.addWidget(self.room_chk)
         refresh = QPushButton("Refresh")
+        refresh.setObjectName("ghost")
         refresh.clicked.connect(self.refresh)
         top.addWidget(refresh)
         lay.addLayout(top)
-
-        self.title = QLabel("Pick a game in Discover first." if embedded else "Pick a game and press Refresh.")
-        self.title.setObjectName("sectionTitle")
-        lay.addWidget(self.title)
-        self.title.setVisible(not embedded)
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Players", "Room", "Ping", "FPS", "Server"])
@@ -107,7 +88,7 @@ class ServersPage(QWidget):
         self.tree.setSortingEnabled(True)
         self.tree.setAlternatingRowColors(True)
         self.tree.header().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        for column, width in enumerate((90, 70, 70, 70)):
+        for column, width in enumerate((72, 54, 64, 46)):
             self.tree.setColumnWidth(column, width)
         self.tree.itemDoubleClicked.connect(lambda _item, _col: self.join_selected())
         self.tree.currentItemChanged.connect(lambda *_: self.server_changed.emit())
@@ -118,22 +99,19 @@ class ServersPage(QWidget):
         self.status.setObjectName("hint")
         bottom.addWidget(self.status, 1)
         self.more_btn = QPushButton("Load More")
+        self.more_btn.setObjectName("ghost")
         self.more_btn.clicked.connect(lambda: self._load(more=True))
         self.more_btn.setEnabled(False)
         bottom.addWidget(self.more_btn)
-        copy_btn = QPushButton("Copy Join Link")
+        copy_btn = QPushButton("Copy Link")
+        copy_btn.setObjectName("ghost")
         copy_btn.setToolTip("A roblox:// link that opens this exact server")
         copy_btn.clicked.connect(self._copy_link)
         bottom.addWidget(copy_btn)
-        if not embedded:
-            join_btn = QPushButton("Join with Selected Accounts")
-            join_btn.setObjectName("primary")
-            join_btn.clicked.connect(self.join_selected)
-            bottom.addWidget(join_btn)
         lay.addLayout(bottom)
 
     def _place_id(self) -> str:
-        text = self.place_edit.text().strip() or (self._place_text() or "").strip()
+        text = (self._place_text() or "").strip()
         if text.isdigit():
             return text
         parsed = launch_target.parse(text) if text else {"kind": "Invalid"}
@@ -142,8 +120,6 @@ class ServersPage(QWidget):
 
     def _set_title(self, text: str) -> None:
         self.title.setText(text)
-        if self.embedded:
-            self.title_inline.setText(text)
 
     @property
     def place(self) -> str:
@@ -152,7 +128,7 @@ class ServersPage(QWidget):
     def refresh(self) -> None:
         place = self._place_id()
         if not place:
-            self._set_title("Pick a game in Discover first." if self.embedded else "Enter a Place ID or a game link.")
+            self._set_title("Pick a game in Discover first.")
             self.tree.clear()
             self._servers = []
             self.status.setText("")
@@ -167,7 +143,7 @@ class ServersPage(QWidget):
 
     def _named(self, place: str, name: str) -> None:
         if place == self._place and name:
-            self._set_title(f"Servers of {name}" if self.embedded else f"{name}  ·  place {place}")
+            self._set_title(f"Servers of {name}")
 
     def _load(self, more: bool) -> None:
         if not self._place:
@@ -238,7 +214,7 @@ class ServersPage(QWidget):
             self.status.setText("Pick a server first.")
             return
         if not accounts:
-            self.status.setText("Select accounts on the Accounts page first.")
+            self.status.setText("Select accounts in the list on the left first.")
             return
         self._join(accounts, self._place, job)
 
