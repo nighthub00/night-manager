@@ -1010,6 +1010,26 @@ def add_account_browser(manager, on_done: Callable[[bool, str], None] = lambda *
             on_done(False, unexpected_result("Adding account through browser", exc))
     threading.Thread(target=_worker, daemon=True, name="add-account-browser").start()
 
+def add_account_app(manager, on_done: Callable[[bool, str], None] = lambda *_: None) -> None:
+    """Add Account through the Roblox app: the user signs in there (features/app_signup)."""
+    from features import app_signup
+
+    def _worker():
+        try:
+            result = app_signup.sign_in(
+                manager, load_ui_settings(), log=lambda text: print(f"[Add Account] {text}"),
+            )
+            if result:
+                on_done(True, str(result.data or "(unknown)"))
+            else:
+                on_done(False, result)
+        except Exception as exc:
+            print(f"[ERROR] add_account_app: {exc}")
+            on_done(False, unexpected_result("Adding account through the Roblox app", exc))
+
+    threading.Thread(target=_worker, daemon=True, name="add-account-app").start()
+
+
 # Anti-AFK
 _afk_thread: threading.Thread | None = None
 _afk_next_at: float = 0.0          # when the next Anti-AFK pass starts (0 = none planned)

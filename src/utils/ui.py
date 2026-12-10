@@ -132,6 +132,7 @@ from utils.home_page import HomeData, HomePage
 from utils.home_page import greeting as home_greeting
 from utils.home_page import summary_line as home_summary
 from utils.servers_page import ServersPage
+import utils.client_view as client_view_mod
 import features.vault_throttle as vault_throttle_mod
 import features.themes as themes_mod
 
@@ -1740,49 +1741,60 @@ def _short_duration(seconds: float) -> str:
 
 
 class _ClientCard(QFrame):
-    """One running client on the Clients page: its live picture and what it is doing."""
+    """One running client on the Clients page: its live picture and what it is doing.
+    What it shows, and how big, comes from the Clients view (utils/client_view)."""
 
     menu_requested = Signal(object, QPoint)  # (client key, global position)
     focus_requested = Signal(object)
     selection_changed = Signal(object, bool)
 
-    PREVIEW_W, PREVIEW_H = 272, 153
+    _STATE_COLORS = {"in game": SUCCESS, "joining": WARN, "starting": WARN, "teleporting": WARN,
+                     "disconnected": DANGER}
 
-    def __init__(self, key: tuple[int, float], parent=None):
+    def __init__(self, key: tuple[int, float], size: str = "medium", parent=None):
         super().__init__(parent)
         self.key = key
         self.snapshot: dict = {}
         self.thumbnail = _DwmThumbnail()
         self.setObjectName("clientCard")
-        self.setFixedWidth(self.PREVIEW_W + 20)
+        self.setProperty("tone", "")
+        self.setProperty("picked", False)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(
             lambda pos: self.menu_requested.emit(self.key, self.mapToGlobal(pos))
         )
+        self._selecting = False
+        self._hovered = False
+        self._placeholder = None      # (reason, size, avatar key) last drawn
+        self._avatar_big: QPixmap | None = None
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(5)
-        self.preview = QLabel("No picture")
+        lay.setContentsMargins(8, 8, 8, 10)
+        lay.setSpacing(6)
+        self.preview = QLabel("")
         self.preview.setObjectName("clientPreview")
-        self.preview.setFixedSize(self.PREVIEW_W, self.PREVIEW_H)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lay.addWidget(self.preview)
+
         top = QHBoxLayout()
-        top.setSpacing(6)
+        top.setContentsMargins(2, 0, 0, 0)
+        top.setSpacing(7)
         self.select_chk = QCheckBox()
         self.select_chk.setToolTip("Select for actions on several clients (or Ctrl+click the card)")
-        self.select_chk.toggled.connect(lambda on: self.selection_changed.emit(self.key, on))
+        self.select_chk.toggled.connect(self._on_checked)
         top.addWidget(self.select_chk)
+        self.avatar_lbl = QLabel()
+        self.avatar_lbl.setFixedSize(22, 22)
+        top.addWidget(self.avatar_lbl)
         self.name_lbl = QLabel("")
         self.name_lbl.setObjectName("accountName")
+        self.name_lbl.setTextFormat(Qt.TextFormat.PlainText)
         top.addWidget(self.name_lbl, 1)
-        self.state_lbl = QLabel("")
-        self.state_lbl.setObjectName("countChip")
-        top.addWidget(self.state_lbl)
         self.menu_btn = QToolButton()
         self.menu_btn.setText("⋯")
         self.menu_btn.setAutoRaise(True)
         self.menu_btn.setToolTip("Actions")
+        self.menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.menu_btn.clicked.connect(
             lambda: self.menu_requested.emit(
                 self.key, self.menu_btn.mapToGlobal(QPoint(0, self.menu_btn.height()))
@@ -1790,21 +1802,92 @@ class _ClientCard(QFrame):
         )
         top.addWidget(self.menu_btn)
         lay.addLayout(top)
+
+        line = QHBoxLayout()
+        line.setContentsMargins(2, 0, 0, 0)
+        line.setSpacing(8)
+        self.state_lbl = QLabel("")
+        self.state_lbl.setTextFormat(Qt.TextFormat.PlainText)
+        line.addWidget(self.state_lbl)
         self.game_lbl = QLabel("")
         self.game_lbl.setObjectName("fieldLabel")
-        lay.addWidget(self.game_lbl)
-        self.stats_lbl = QLabel("")
-        self.stats_lbl.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
-        lay.addWidget(self.stats_lbl)
+        self.game_lbl.setTextFormat(Qt.TextFormat.PlainText)
+        line.addWidget(self.game_lbl, 1)
+        lay.addLayout(line)
+
+        pills_host = QWidget()
+        pills_host.setStyleSheet(".QWidget { background: transparent; }")
+        self._pills_lay = client_view_mod.FlowLayout(pills_host, spacing=4)
+        self._pills: dict[str, QLabel] = {}
+        for name in ("uptime", "fps", "cpu", "ram", "rejoins", "limits"):
+            pill = QLabel("")
+            pill.setObjectName("clientPill")
+            pill.hide()
+            self._pills_lay.addWidget(pill)
+            self._pills[name] = pill
+        lay.addWidget(pills_host)
+
         self.countdown_lbl = QLabel("")
-        self.countdown_lbl.setStyleSheet(f"color: {ACCENT_TEXT}; font-size: 11px;")
+        self.countdown_lbl.setStyleSheet(f"color: {ACCENT_TEXT}; font-size: 11px; padding-left: 2px;")
         self.countdown_lbl.setVisible(False)
         lay.addWidget(self.countdown_lbl)
+        self.set_size(size)
+        self._sync_check()
+
+    # size and selection
+
+    def set_size(self, size: str) -> None:
+        width, height = client_view_mod.SIZES.get(size, client_view_mod.SIZES["medium"])
+        if self.preview.width() == width and self.preview.height() == height:
+            return
+        self.preview.setFixedSize(width, height)
+        self.setFixedWidth(width + 16)
+        self._placeholder = None
+
+    @property
+    def card_width(self) -> int:
+        return self.preview.width() + 16
+
+    def set_selecting(self, on: bool) -> None:
+        if on != self._selecting:
+            self._selecting = on
+            self._sync_check()
+
+    def _on_checked(self, on: bool) -> None:
+        self._restyle(picked=on)
+        self._sync_check()
+        self.selection_changed.emit(self.key, on)
+
+    def _sync_check(self) -> None:
+        # The tick box shows on hover, while several are being picked, or when ticked.
+        self.select_chk.setVisible(self._hovered or self._selecting or self.select_chk.isChecked())
+
+    def _restyle(self, tone: str | None = None, picked: bool | None = None) -> None:
+        changed = False
+        if tone is not None and tone != self.property("tone"):
+            self.setProperty("tone", tone)
+            changed = True
+        if picked is not None and picked != self.property("picked"):
+            self.setProperty("picked", picked)
+            changed = True
+        if changed:
+            self.style().unpolish(self)
+            self.style().polish(self)
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self._sync_check()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self._sync_check()
+        super().leaveEvent(event)
 
     def set_countdown(self, text: str) -> None:
         if text != self.countdown_lbl.text():
             self.countdown_lbl.setText(text)
-            self.countdown_lbl.setVisible(bool(text))
+        self.countdown_lbl.setVisible(bool(text) and self._show_countdown)
 
     def mousePressEvent(self, event):
         if (event.button() == Qt.MouseButton.LeftButton
@@ -1817,32 +1900,111 @@ class _ClientCard(QFrame):
         self.focus_requested.emit(self.key)
         super().mouseDoubleClickEvent(event)
 
-    def update_from(self, snapshot: dict, game_name: str, limits: dict) -> None:
+    # content
+
+    _show_countdown = True
+
+    def _pill(self, name: str, text: str, color: str = "") -> None:
+        pill = self._pills[name]
+        if text != pill.text():
+            pill.setText(text)
+        style = f"color: {color};" if color else ""
+        if style != pill.styleSheet():
+            pill.setStyleSheet(style)
+        if pill.isHidden() == bool(text):
+            pill.setVisible(bool(text))
+
+    def update_from(self, snapshot: dict, game_name: str, limits: dict, view: dict,
+                    avatar: QPixmap | None = None, avatar_big: QPixmap | None = None,
+                    rejoins: int = 0) -> None:
         self.snapshot = snapshot
-        self.name_lbl.setText(snapshot.get("username") or f"PID {snapshot.get('pid')}")
-        state = "not responding" if snapshot.get("hung") else snapshot.get("state", "")
-        if state == "disconnected" and snapshot.get("reason_plain"):
-            state = f"disconnected: {snapshot['reason_plain']}"
-        self.state_lbl.setText(state)
-        self.state_lbl.setToolTip(snapshot.get("reason") or "")
+        show = view["show"]
+        self.set_size(view["size"])
+        name = snapshot.get("username") or f"PID {snapshot.get('pid')}"
+        self.name_lbl.setText(name if show["account"] else f"PID {snapshot.get('pid')}")
+        self.name_lbl.setToolTip(name)
+        has_avatar = show["avatar"] and avatar is not None and not avatar.isNull()
+        if has_avatar:
+            self.avatar_lbl.setPixmap(avatar)
+        self.avatar_lbl.setVisible(has_avatar)
+        self._avatar_big = avatar_big if show["avatar"] else None
+
+        hung = bool(snapshot.get("hung"))
+        state = "not responding" if hung else snapshot.get("state", "")
+        color = DANGER if hung else self._STATE_COLORS.get(snapshot.get("state", ""), MUTED)
+        self.state_lbl.setText(f"● {state}" if state else "")
+        self.state_lbl.setStyleSheet(f"color: {color}; font-size: 11px;")
+        reason = snapshot.get("reason_plain") or snapshot.get("reason") or ""
+        self.state_lbl.setToolTip(reason)
+        self._restyle(tone="bad" if client_view_mod.is_trouble(snapshot) else "")
+
         place = str(snapshot.get("place_id") or "")
-        self.game_lbl.setText(game_name or (f"Place {place}" if place else "Not in a game yet"))
-        parts = [
-            _short_duration(snapshot.get("uptime", 0)),
-            f"CPU {snapshot.get('cpu_percent', 0):.0f}%",
-            f"RAM {snapshot.get('rss_mb', 0) / 1024:.1f} GB",
-        ]
-        if snapshot.get("fps"):
-            parts.insert(1, f"{snapshot['fps']:.0f} FPS (1% low {snapshot.get('fps_low', 0):.0f})")
+        game = game_name or (f"Place {place}" if place else "Not in a game yet")
+        if state == "disconnected" and snapshot.get("reason_plain"):
+            game = snapshot["reason_plain"][:1].upper() + snapshot["reason_plain"][1:]
+        width = self.preview.width() - self.state_lbl.fontMetrics().horizontalAdvance(self.state_lbl.text()) - 16
+        self.game_lbl.setText(self.game_lbl.fontMetrics().elidedText(game, Qt.TextElideMode.ElideRight, width))
+        self.game_lbl.setToolTip(game)
+        self.game_lbl.setVisible(show["game"])
+
+        self._pill("uptime", _short_duration(snapshot.get("uptime", 0)) if show["uptime"] else "")
+        fps = snapshot.get("fps")
+        fps_color = (DANGER if fps < 20 else WARN if fps < 40 else "") if fps else ""
+        self._pill("fps", f"{fps:.0f} FPS" if fps and show["fps"] else "", fps_color)
+        cpu = float(snapshot.get("cpu_percent", 0) or 0)
+        self._pill("cpu", f"CPU {cpu:.0f}%" if show["cpu"] else "", WARN if cpu >= 50 else "")
+        self._pill("ram", f"{snapshot.get('rss_mb', 0) / 1024:.1f} GB" if show["ram"] else "")
+        self._pill("rejoins", f"↻ {rejoins}" if show["rejoins"] and rejoins else "")
+        self._pills["rejoins"].setToolTip("Rejoins in the last 24 hours")
+        tags = []
         if limits.get("placement") == "fast":
-            parts.append("fast cores")
+            tags.append("fast cores")
         elif limits.get("placement") == "background":
-            parts.append("background cores")
+            tags.append("background cores")
         if limits.get("cpu_cap"):
-            parts.append(f"capped {limits['cpu_cap']}%")
+            tags.append(f"cap {limits['cpu_cap']}%")
         if limits.get("efficiency"):
-            parts.append("eco")
-        self.stats_lbl.setText("  ·  ".join(parts))
+            tags.append("eco")
+        self._pill("limits", " · ".join(tags) if show["limits"] else "", ACCENT_TEXT)
+        if fps and show["fps"]:
+            self._pills["fps"].setToolTip(f"1% low {snapshot.get('fps_low', 0):.0f} FPS")
+        self._show_countdown = show["countdown"]
+        self.countdown_lbl.setVisible(bool(self.countdown_lbl.text()) and self._show_countdown)
+
+    def set_placeholder(self, reason: str) -> None:
+        """What the preview shows without a live picture: the avatar and why."""
+        key = (reason, self.preview.width(), id(self._avatar_big))
+        if key == self._placeholder:
+            return
+        self._placeholder = key
+        if not reason:
+            self.preview.clear()
+            return
+        width, height = self.preview.width(), self.preview.height()
+        ratio = self.devicePixelRatioF()
+        canvas = QPixmap(int(width * ratio), int(height * ratio))
+        canvas.setDevicePixelRatio(ratio)
+        canvas.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(canvas)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        size = 44 if height >= 140 else 34
+        top = height // 2 - size // 2 - 10
+        if self._avatar_big is not None and not self._avatar_big.isNull():
+            painter.setOpacity(0.55)
+            painter.drawPixmap(QRect(width // 2 - size // 2, top, size, size), self._avatar_big)
+            painter.setOpacity(1.0)
+        else:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(SELECT))
+            painter.drawEllipse(QRect(width // 2 - size // 2, top, size, size))
+        font = painter.font()
+        font.setPixelSize(11)
+        painter.setFont(font)
+        painter.setPen(QColor(FAINT))
+        painter.drawText(QRect(0, top + size + 8, width, 18), Qt.AlignmentFlag.AlignHCenter, reason)
+        painter.end()
+        self.preview.setPixmap(canvas)
 
     def preview_rect(self) -> tuple[int, int, int, int] | None:
         """Where the picture goes, in the top-level window's physical pixels."""
@@ -1853,7 +2015,7 @@ class _ClientCard(QFrame):
         ratio = window.devicePixelRatioF()
         return (
             int(origin.x() * ratio), int(origin.y() * ratio),
-            int(self.PREVIEW_W * ratio), int(self.PREVIEW_H * ratio),
+            int(self.preview.width() * ratio), int(self.preview.height() * ratio),
         )
 
 
@@ -2533,7 +2695,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._account_avatar_containers: dict[str, QWidget] = {}
         self._account_name_labels: dict[str, QLabel] = {}
         self._account_live_labels: dict[str, QLabel] = {}
-        self._home_avatar_cache: dict[str, QPixmap] = {}
+        self._home_avatar_cache: dict[tuple[str, int], QPixmap] = {}
         self._account_rows: dict[str, QWidget] = {}
         self._placeholder_pixmaps: dict[int, QPixmap] = {}
 
@@ -2765,8 +2927,14 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 background: {CARD}; border: 1px solid {LINE}; border-radius: 10px;
             }}
             QFrame#clientCard:hover {{ border-color: {LINE_STRONG}; }}
+            QFrame#clientCard[tone="bad"] {{ border-color: #5A2C29; background: #16120F; }}
+            QFrame#clientCard[picked="true"] {{ border-color: {FG_ACCENT}; background: {ACCENT_SOFT}; }}
             QLabel#clientPreview {{
-                background: {BG}; border-radius: 6px; color: {FAINT}; font-size: 11px;
+                background: {BG}; border-radius: 7px; color: {FAINT}; font-size: 11px;
+            }}
+            QLabel#clientPill {{
+                background: {INPUT}; border: 1px solid {LINE}; border-radius: 5px;
+                color: {MUTED}; font-size: 11px; padding: 1px 6px;
             }}
             QFrame#hairline {{ background: {LINE}; border: 0; max-height: 1px; min-height: 1px; }}
 
@@ -2807,10 +2975,24 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             }}
             QPushButton#titleButton:hover {{ background: {HOVER}; }}
             QPushButton#searchPill {{
-                background: {CARD}; border: 1px solid {LINE}; border-radius: 8px; color: {MUTED};
-                min-height: 30px; max-height: 30px; padding: 0 10px 0 8px; text-align: left; font-size: 12px;
+                background: {INPUT}; border: 1px solid {LINE}; border-radius: 8px;
+                min-height: 30px; max-height: 30px; padding: 0;
             }}
-            QPushButton#searchPill:hover {{ border-color: #2E3139; color: {TEXT}; }}
+            QPushButton#searchPill:hover {{ background: {HOVER}; border-color: {LINE_STRONG}; }}
+            QLabel#searchPillText {{ color: {FAINT}; font-size: 12px; background: transparent; }}
+            QPushButton#searchPill:hover QLabel#searchPillText {{ color: {MUTED}; }}
+            QLabel#keycap {{
+                color: {MUTED}; background: {RAISED}; border: 1px solid {LINE_STRONG}; border-radius: 4px;
+                font-size: 10px; font-weight: 600; padding: 0 5px; min-height: 18px; max-height: 18px;
+            }}
+            QPushButton#addMethod {{
+                background: {INPUT}; border: 1px solid {LINE}; border-radius: 10px;
+                min-height: 74px; padding: 0; text-align: left;
+            }}
+            QPushButton#addMethod:hover {{ border-color: {LINE_STRONG}; }}
+            QPushButton#addMethod:checked {{ background: {ACCENT_SOFT}; border-color: {FG_ACCENT}; }}
+            QLabel#addMethodTitle {{ color: {TEXT}; font-size: 13px; font-weight: 600; background: transparent; }}
+            QLabel#addMethodText {{ color: {MUTED}; font-size: 11px; background: transparent; }}
             QPushButton#closeButton:hover {{ background: {DANGER}; }}
 
             /* Sidebar */
@@ -3263,6 +3445,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 actions.save_ui_setting("automation_last_page", index)
             self._automation_btns[index].setChecked(True)
         self._automation_strip.setVisible(in_hub)
+        self._search_pill.setVisible(index not in (4, 7))
         self._page_title_lbl.setText(title)
         self._page_subtitle_lbl.setText(self._page_subtitles.get(index, ""))
 
@@ -3454,15 +3637,14 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         lay.addWidget(self._automation_strip, 0, Qt.AlignmentFlag.AlignVCenter)
         lay.addSpacing(14)
 
-        search = QPushButton("  Search anything          Ctrl K")
-        search.setObjectName("searchPill")
-        search.setIcon(_svg_icon("search", MUTED, size=13))
-        search.setIconSize(QSize(13, 13))
-        search.setCursor(Qt.CursorShape.PointingHandCursor)
-        search.setToolTip("Pages, actions, settings, accounts and favourites")
-        search.clicked.connect(self._show_command_palette)
-        lay.addWidget(search, 0, Qt.AlignmentFlag.AlignVCenter)
-        lay.addSpacing(12)
+        self._search_pill = _SearchPill()
+        self._search_pill.clicked.connect(self._show_command_palette)
+        pill_box = QVBoxLayout()
+        pill_box.setContentsMargins(0, 5, 0, 0)
+        pill_box.addWidget(self._search_pill)
+        pill_box.addStretch(1)
+        lay.addLayout(pill_box)
+        lay.addSpacing(10)
 
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 6, 0, 0)
@@ -4061,6 +4243,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         # Dropdown menu for add button
         add_menu = QMenu(self._add_btn)
+        add_menu.addAction("Sign In with Browser", self._on_add_account_browser)
+        add_menu.addAction("Sign In with Roblox App", self._on_add_account_app)
+        add_menu.addSeparator()
         act_cookie = add_menu.addAction("Import Cookie")
         act_userpass = add_menu.addAction("Import User:Pass")
         act_creator = add_menu.addAction("Account Creator")
@@ -4070,7 +4255,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         act_creator.triggered.connect(self._on_account_creator)
         act_js.triggered.connect(self._on_add_javascript)
         self._add_btn.setMenu(add_menu)
-        self._add_btn.clicked.connect(self._on_add_account_browser)
+        self._add_btn.clicked.connect(self._on_add_account)
+        self._add_btn.setToolTip("Sign in with a browser or the Roblox app; the arrow has more ways")
 
         # Remove Button
         remove_btn = QPushButton("  Remove")
@@ -8195,14 +8381,17 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 label.setStyleSheet(f"color: {color}; font-size: 11px;")
                 label.setVisible(bool(text))
 
-    def _home_avatar(self, username: str):
-        if username in self._home_avatar_cache:
-            return self._home_avatar_cache[username]
+    def _home_avatar(self, username: str, size: int = 28):
+        cached = self._home_avatar_cache.get((username, size))
+        if cached is not None:
+            return cached
         data = self.manager.accounts.get(username)
         user_id = str(data.get("user_id") or "") if isinstance(data, dict) else ""
         raw = avatars.load_cached_bytes(user_id) if user_id and user_id != "0" else None
-        pix = self._make_circular_pixmap(raw, 28) if raw else self._make_placeholder_pixmap(28)
-        self._home_avatar_cache[username] = pix
+        if not raw:
+            return self._make_placeholder_pixmap(size)
+        pix = self._make_circular_pixmap(raw, size)
+        self._home_avatar_cache[(username, size)] = pix
         return pix
 
     # Games: Discover and Servers share the selected game and the Join with list
@@ -8510,6 +8699,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             return
         self._selected_client_keys &= set(self._client_cards)
         count = len(self._selected_client_keys)
+        for card in self._client_cards.values():
+            card.set_selecting(bool(count))
         self._selection_bar.setVisible(bool(count))
         self._selection_lbl.setText(f"{count} selected")
 
@@ -10905,6 +11096,30 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         print(f"[SUCCESS] Saved favorite: {name.strip()} (Place {place_id})")
         self._toast(f"Saved {name.strip()} to favourites")
 
+    def _on_add_account(self):
+        dialog = _AddAccountDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if dialog.choice in ("browser", "app"):
+            actions.save_ui_setting("add_account_method", dialog.choice)
+        {
+            "browser": self._on_add_account_browser,
+            "app": self._on_add_account_app,
+            "cookie": self._on_import_cookie,
+            "userpass": self._on_import_userpass,
+            "creator": self._on_account_creator,
+        }[dialog.choice]()
+
+    def _on_add_account_app(self):
+        from features import app_signup
+
+        if app_signup.is_running():
+            _show_error(self, "Add Account", "The Roblox app is busy adding or creating an account. "
+                                             "Wait for it to finish first.")
+            return
+        self._toast("Sign in to the Roblox app window that opens. Your own app sign-in comes back after.", "info")
+        actions.add_account_app(self.manager, on_done=self._on_add_done)
+
     def _on_add_account_browser(self):
         actions.add_account_browser(
             self.manager,
@@ -11339,42 +11554,55 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if not hasattr(self, "_clients_grid"):
             return
         live = {(c["pid"], c["create_time"]): c for c in clients}
-        changed = False
         for key in [k for k in self._client_cards if k not in live]:
             card = self._client_cards.pop(key)
             card.thumbnail.release()
+            self._clients_grid.removeWidget(card)
+            card.hide()
             card.deleteLater()
+            self._client_layout_sig = None
             self._selected_client_keys.discard(key)
-            changed = True
+        view = self._clients_view
+        streamer = bool(actions.get_ui_setting("streamer_mode", False))
+        rejoins = client_view_mod.rejoin_counts(
+            activity_log_mod.entries(since=time.time() - 86400, kinds={"rejoined"})
+        ) if view["show"]["rejoins"] else {}
         for key, snapshot in live.items():
             card = self._client_cards.get(key)
             if card is None:
-                card = _ClientCard(key)
+                card = _ClientCard(key, view["size"])
                 card.menu_requested.connect(self._on_client_menu)
                 card.focus_requested.connect(self._focus_client)
                 card.selection_changed.connect(self._on_card_selection)
                 card.set_countdown(self._countdown_text())
+                card.set_selecting(bool(self._selected_client_keys))
                 self._client_cards[key] = card
-                changed = True
-            shown = snapshot
-            if snapshot.get("username") and actions.get_ui_setting("streamer_mode", False):
-                shown = dict(snapshot, username=self._display_name(snapshot["username"]))
+            username = snapshot.get("username") or ""
+            shown = dict(snapshot, username=self._display_name(username)) if username and streamer else snapshot
             card.update_from(
                 shown,
                 self._game_names.get(str(snapshot.get("place_id") or ""), ""),
                 client_limits_mod.applied_of(key),
+                view,
+                avatar=self._home_avatar(username, 22) if username and not streamer else None,
+                avatar_big=self._home_avatar(username, 48) if username and not streamer else None,
+                rejoins=rejoins.get(username, 0),
             )
         count = len(clients)
         self._clients_count_lbl.setText(
             f"{count} client{'s' if count != 1 else ''} running" if count else "No clients running"
         )
-        self._clients_empty_lbl.setVisible(not count)
+        ram = sum(float(c.get("rss_mb") or 0) for c in clients) / 1024
+        cpu = sum(float(c.get("cpu_percent") or 0) for c in clients)
+        self._clients_totals_lbl.setText(f"·   {ram:.1f} GB  ·  CPU {cpu:.0f}% in all" if count else "")
+        counts = client_view_mod.filter_counts(clients)
+        for key, label in client_view_mod.FILTERS:
+            text = f"{label}  {counts[key]}" if counts[key] else label
+            if self._clients_filter_btns[key].text() != text:
+                self._clients_filter_btns[key].setText(text)
         if hasattr(self, "_clients_tab_btns"):
             self._clients_tab_btns["running"].setText(f"Running  {count}" if count else "Running")
-        if changed:
-            self._relayout_client_cards()
-        else:
-            self._refresh_client_thumbnails()
+        self._relayout_client_cards()
 
     def _on_client_event(self, event: str, snapshot: dict) -> None:
         name = snapshot.get("username") or f"PID {snapshot.get('pid')}"
@@ -11463,21 +11691,13 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         edit_layout.setCursor(Qt.CursorShape.PointingHandCursor)
         edit_layout.clicked.connect(lambda: self._show_clients_tab("layout"))
         layout_line.addWidget(edit_layout)
+        self._clients_totals_lbl = QLabel("")
+        self._clients_totals_lbl.setObjectName("hint")
+        layout_line.addWidget(self._clients_totals_lbl)
         layout_line.addStretch(1)
         words.addLayout(layout_line)
         bar.addLayout(words)
         bar.addStretch(1)
-        self._clients_preview_chk = QCheckBox("Live previews")
-        self._clients_preview_chk.setChecked(bool(actions.get_ui_setting("clients_previews", True)))
-        self._clients_preview_chk.setToolTip(
-            "Windows draws each client's picture here, as in taskbar previews.\n"
-            "Minimized or hidden clients have none."
-        )
-        self._clients_preview_chk.toggled.connect(
-            lambda on: (actions.save_ui_setting("clients_previews", on), self._refresh_client_thumbnails())
-        )
-        bar.addWidget(self._clients_preview_chk)
-        bar.addSpacing(6)
         for label, tip, slot in (
             ("Tile", "Arrange every client: the layout when one is on,\n"
                      "otherwise a grid on the screen under the mouse", self._on_clients_tile),
@@ -11488,15 +11708,63 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             button = QPushButton(label)
             button.setObjectName("ghost")
             button.setToolTip(tip)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(slot)
             bar.addWidget(button)
         stop_btn = QPushButton("  Stop All")
         stop_btn.setObjectName("danger")
         stop_btn.setIcon(_svg_icon("stop", DANGER, size=14))
         stop_btn.setToolTip("End every Roblox client and stop auto-rejoin (also the panic hotkey)")
+        stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         stop_btn.clicked.connect(lambda: self._stop_everything(confirm=True))
         bar.addWidget(stop_btn)
         outer.addLayout(bar)
+
+        saved_view = actions.get_ui_setting("clients_view", None)
+        self._clients_view = client_view_mod.normalize(saved_view)
+        if saved_view is None:      # the old Live previews switch carries over
+            self._clients_view["show"]["pictures"] = bool(actions.get_ui_setting("clients_previews", True))
+        self._clients_filter = "all"
+        self._client_layout_sig = None
+
+        tools = QHBoxLayout()
+        tools.setSpacing(10)
+        self._clients_search = QLineEdit()
+        self._clients_search.setObjectName("searchField")
+        self._clients_search.setPlaceholderText("Find a client: account, game or PID")
+        self._clients_search.setClearButtonEnabled(True)
+        self._clients_search.addAction(_svg_icon("search", MUTED), QLineEdit.ActionPosition.LeadingPosition)
+        self._clients_search.setFixedWidth(260)
+        self._clients_search.textChanged.connect(lambda _t: self._relayout_client_cards())
+        tools.addWidget(self._clients_search)
+        filters = QFrame()
+        filters.setObjectName("segmented")
+        filters_lay = QHBoxLayout(filters)
+        filters_lay.setContentsMargins(0, 0, 0, 0)
+        filters_lay.setSpacing(2)
+        filter_group = QButtonGroup(filters)
+        filter_group.setExclusive(True)
+        self._clients_filter_btns: dict[str, QPushButton] = {}
+        for key, label in client_view_mod.FILTERS:
+            seg = QPushButton(label)
+            seg.setObjectName("segment")
+            seg.setCheckable(True)
+            seg.setChecked(key == "all")
+            seg.setCursor(Qt.CursorShape.PointingHandCursor)
+            seg.clicked.connect(lambda _=False, k=key: self._set_clients_filter(k))
+            filter_group.addButton(seg)
+            filters_lay.addWidget(seg)
+            self._clients_filter_btns[key] = seg
+        tools.addWidget(filters)
+        tools.addStretch(1)
+        customize = QPushButton("  Customize")
+        customize.setObjectName("ghost")
+        customize.setIcon(_svg_icon("settings", MUTED, size=14))
+        customize.setToolTip("Sort, card size and what each client shows")
+        customize.setCursor(Qt.CursorShape.PointingHandCursor)
+        customize.clicked.connect(self._customize_clients)
+        tools.addWidget(customize)
+        outer.addLayout(tools)
 
         self._selection_bar = QFrame()
         self._selection_bar.setObjectName("card")
@@ -11547,7 +11815,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         grid_host = QWidget()
         self._clients_grid = QGridLayout(grid_host)
         self._clients_grid.setContentsMargins(0, 0, 0, 0)
-        self._clients_grid.setSpacing(12)
+        self._clients_grid.setSpacing(14)
         self._clients_grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         host_lay.addWidget(grid_host)
         host_lay.addStretch(1)
@@ -12290,24 +12558,68 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._layout_map.select("")
         self._save_layout_slots({}, apply=False)
 
-    def _relayout_client_cards(self) -> None:
+    def _relayout_client_cards(self, force: bool = False) -> None:
+        """Sorts and filters the cards by the view, and lays them out in as many columns as
+        fit. Only moves widgets when the order, the filter or the column count changed."""
         if not hasattr(self, "_clients_grid"):
             return
-        width = self._clients_viewport.width()
-        card_width = _ClientCard.PREVIEW_W + 20 + self._clients_grid.spacing()
-        columns = max(1, (width + self._clients_grid.spacing()) // card_width)
-        cards = sorted(self._client_cards.values(), key=lambda card: card.key[1])
-        for card in cards:
-            self._clients_grid.removeWidget(card)
-        for index, card in enumerate(cards):
-            self._clients_grid.addWidget(card, index // columns, index % columns)
+        view = self._clients_view
+        query = self._clients_search.text()
+        snapshots = [card.snapshot for card in self._client_cards.values() if card.snapshot]
+        ordered = client_view_mod.sort_clients(snapshots, view["sort"])
+        shown = [
+            (s["pid"], s["create_time"]) for s in ordered
+            if client_view_mod.matches(s, self._game_names.get(str(s.get("place_id") or ""), ""),
+                                       query, self._clients_filter)
+        ]
+        spacing = self._clients_grid.spacing()
+        card_width = client_view_mod.SIZES[view["size"]][0] + 16 + spacing
+        columns = max(1, (self._clients_viewport.width() + spacing) // card_width)
+        signature = (tuple(shown), columns, view["size"])
+        if force or signature != self._client_layout_sig:
+            self._client_layout_sig = signature
+            for card in self._client_cards.values():
+                self._clients_grid.removeWidget(card)
+            shown_set = set(shown)
+            for key, card in self._client_cards.items():
+                card.setVisible(key in shown_set)
+            for index, key in enumerate(shown):
+                self._clients_grid.addWidget(self._client_cards[key], index // columns, index % columns)
+        if not self._client_cards:
+            self._clients_empty_lbl.setText(
+                "Running Roblox clients show up here with a live picture, their game, "
+                "uptime and what they use.\nRight-click a client (or its ⋯) to focus it, "
+                "shrink it, limit it or close it; double-click to bring it to the front."
+            )
+        else:
+            self._clients_empty_lbl.setText("No client matches. Clear the search or pick All.")
+        self._clients_empty_lbl.setVisible(not shown)
         QTimer.singleShot(0, self._refresh_client_thumbnails)
+
+    def _set_clients_filter(self, key: str) -> None:
+        self._clients_filter = key
+        self._clients_filter_btns[key].setChecked(True)
+        self._relayout_client_cards()
+
+    def _customize_clients(self) -> None:
+        colors = {"text": TEXT, "muted": MUTED, "faint": FAINT, "line": LINE, "line_strong": LINE_STRONG,
+                  "input": INPUT, "accent": FG_ACCENT, "accent_soft": ACCENT_SOFT}
+
+        def _apply(view: dict) -> None:
+            self._clients_view = view
+            actions.save_ui_setting("clients_view", view)
+            self._on_clients_update(self._latest_clients)
+
+        # The live pictures sit above every widget, the dialog too: out of the way meanwhile.
+        self._hide_client_thumbnails()
+        client_view_mod.CustomizeDialog(self._clients_view, _apply, colors, self).exec()
+        self._relayout_client_cards(force=True)
 
     def _refresh_client_thumbnails(self) -> None:
         cards = getattr(self, "_client_cards", {})
         if not cards:
             return
-        previews_on = bool(actions.get_ui_setting("clients_previews", True))
+        previews_on = self._clients_view["show"]["pictures"]
         viewport = getattr(self, "_clients_viewport", None)
         for card in cards.values():
             hwnd = int(card.snapshot.get("hwnd") or 0)
@@ -12328,14 +12640,14 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 visible = viewport.rect().contains(inside)
             if reason or not visible:
                 card.thumbnail.hide()
-                card.preview.setText(reason or "")
+                card.set_placeholder(reason)
                 continue
             rect = card.preview_rect()
             if rect and card.thumbnail.bind(int(window.winId()), hwnd):
-                card.preview.setText("")
+                card.set_placeholder("")
                 card.thumbnail.show(*rect)
             else:
-                card.preview.setText("No picture")
+                card.set_placeholder("No picture")
 
     def _hide_client_thumbnails(self) -> None:
         for card in getattr(self, "_client_cards", {}).values():
@@ -13948,6 +14260,132 @@ _DLG_STYLE = f"""
     QPushButton:hover   {{ background: {SELECT}; }}
     QPushButton:pressed {{ background: {ACCENT_SOFT}; }}
 """
+
+
+class _SearchPill(QPushButton):
+    """The title bar's way into the command palette: looks like a search field, with its
+    shortcut on a keycap."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("searchPill")
+        self.setFixedSize(220, 30)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Pages, actions, settings, accounts and favourites")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 0, 6, 0)
+        lay.setSpacing(8)
+        icon = QLabel()
+        icon.setPixmap(_svg_icon("search", FAINT, size=13).pixmap(13, 13))
+        text = QLabel("Search")
+        text.setObjectName("searchPillText")
+        key = QLabel("Ctrl K")
+        key.setObjectName("keycap")
+        for widget in (icon, text, key):
+            widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            lay.addWidget(widget, 1 if widget is text else 0)
+
+
+class _AddAccountDialog(QDialog):
+    """Add Account: sign in with a browser or with the Roblox app, as the Account Creator
+    offers both; the other ways sit under it."""
+
+    METHODS = (
+        ("browser", "external", "Browser",
+         "Sign in on roblox.com in a browser window. Every sign-in Roblox offers works."),
+        ("app", "play", "Roblox app",
+         "Sign in inside the Roblox app. Your own app sign-in is put back afterwards."),
+    )
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Add Account")
+        self.setModal(True)
+        self.setFixedWidth(480)
+        self.choice = str(actions.get_ui_setting("add_account_method", "browser") or "browser")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+        title = QLabel("Add an account")
+        title.setStyleSheet(f"font-size: 18px; font-weight: 600; color: {TEXT};")
+        lay.addWidget(title)
+        sub = QLabel("Where do you want to sign in?")
+        sub.setStyleSheet(f"color: {MUTED};")
+        lay.addWidget(sub)
+        lay.addSpacing(4)
+
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        self._buttons: dict[str, QPushButton] = {}
+        for key, icon_name, name, text in self.METHODS:
+            button = QPushButton()
+            button.setObjectName("addMethod")
+            button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            inner = QHBoxLayout(button)
+            inner.setContentsMargins(14, 12, 14, 12)
+            inner.setSpacing(14)
+            icon = QLabel()
+            icon.setPixmap(_svg_icon(icon_name, TEXT, size=20).pixmap(20, 20))
+            icon.setFixedWidth(22)
+            inner.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
+            words = QVBoxLayout()
+            words.setSpacing(3)
+            name_lbl = QLabel(name)
+            name_lbl.setObjectName("addMethodTitle")
+            text_lbl = QLabel(text)
+            text_lbl.setObjectName("addMethodText")
+            text_lbl.setWordWrap(True)
+            words.addWidget(name_lbl)
+            words.addWidget(text_lbl)
+            inner.addLayout(words, 1)
+            for widget in (icon, name_lbl, text_lbl):
+                widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            button.clicked.connect(lambda _=False, k=key: self._pick(k))
+            group.addButton(button)
+            lay.addWidget(button)
+            self._buttons[key] = button
+        if self.choice not in self._buttons:
+            self.choice = "browser"
+        self._buttons[self.choice].setChecked(True)
+
+        other = QHBoxLayout()
+        other.setSpacing(6)
+        other_lbl = QLabel("Other ways")
+        other_lbl.setStyleSheet(f"color: {FAINT}; font-size: 11px;")
+        other.addWidget(other_lbl)
+        for index, (key, text) in enumerate((("cookie", "Import Cookie"), ("userpass", "User:Pass list"),
+                                             ("creator", "Account Creator"))):
+            dot = QLabel("·" if index else "")
+            dot.setStyleSheet(f"color: {FAINT};")
+            other.addWidget(dot)
+            link = QPushButton(text)
+            link.setObjectName("linkButton")
+            link.setCursor(Qt.CursorShape.PointingHandCursor)
+            link.clicked.connect(lambda _=False, k=key: (setattr(self, "choice", k), self.accept()))
+            other.addWidget(link)
+        other.addStretch(1)
+        lay.addSpacing(2)
+        lay.addLayout(other)
+        lay.addSpacing(6)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("Cancel")
+        cancel.setObjectName("ghost")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        go = QPushButton("Continue")
+        go.setObjectName("primary")
+        go.setDefault(True)
+        go.setMinimumWidth(120)
+        go.clicked.connect(self.accept)
+        buttons.addWidget(go)
+        lay.addLayout(buttons)
+
+    def _pick(self, key: str) -> None:
+        self.choice = key
+        self._buttons[key].setChecked(True)
 
 
 class _ImportCookieDialog(QDialog):

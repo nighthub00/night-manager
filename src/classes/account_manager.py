@@ -1258,15 +1258,21 @@ class RobloxAccountManager:
                 pass
 
             with self._accounts_lock:
-                self.accounts[username] = {
-                    'username':   username,
-                    'cookie':     cookie,
-                    'user_id':    user_id,
+                # Signing a saved account in again only renews its sign-in: its note,
+                # password, group and the rest stay.
+                existing = self.accounts.get(username)
+                entry = dict(existing) if isinstance(existing, dict) else {
                     'added_date': time.strftime('%Y-%m-%d %H:%M:%S'),
                     'note':       '',
-                    'avatar_url': avatar_url,
-                    'cookie_valid': True,
                 }
+                entry.update({
+                    'username':   username,
+                    'cookie':     cookie,
+                    'user_id':    user_id or entry.get('user_id', 0),
+                    'avatar_url': avatar_url or entry.get('avatar_url', ''),
+                    'cookie_valid': True,
+                })
+                self.accounts[username] = entry
                 if save:
                     self.save_accounts()
 

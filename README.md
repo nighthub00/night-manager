@@ -23,7 +23,7 @@ Switching from Evanovar RAM: copy your old `AccountManagerData/` folder next to 
 
 | Feature | Description |
 | :--- | :--- |
-| Browser login | Add an account through a supported browser and save it to the local account list. |
+| Add Account | Sign in with a browser, or inside the Roblox app (your own app sign-in is put back afterwards). Signing a saved account in again only renews its sign-in; its note and password stay. |
 | Cookie import | Import one or multiple `.ROBLOSECURITY` cookies. |
 | User and password import | Import credentials manually or from a `User:Pass` text file. Login sessions run in batches of up to five browsers. |
 | Account Creator | Create up to 100 accounts in one operation with up to five browser sessions, an optional custom prefix, and an optional shared password. |
@@ -96,7 +96,8 @@ Switching from Evanovar RAM: copy your old `AccountManagerData/` folder next to 
 | Structured errors | Show specific error codes and technical details instead of generic failure messages. |
 | Crash diagnostics | Save timestamped session and crash logs under `AccountManagerData/logs`. Error dialogs can copy the message or the full log. |
 | Home | One page to play from: a status strip (accounts, clients in game, Auto-Rejoin, memory, CPU), your accounts on the left, and a dock on the right with Play (the Place ID box), Discover, Servers and Live (running clients and recent activity). Ctrl+1 to Ctrl+4 switch the dock; drag the gap between the two halves to resize them. |
-| Command palette | Press Ctrl+K to go to a page, run an action, open any setting, join a favourite or select an account by typing a few letters. |
+| Command palette | Press Ctrl+K, or click Search in the title bar, to go to a page, run an action, open any setting, join a favourite or select an account by typing a few letters. |
+| Clients | Every running client as a card with its live picture, state, game and pills for uptime, FPS, CPU, RAM, rejoins and limits. Find a client by account, game or PID, filter to In game or Needs a look, and Customize the sort (slot, attention, most RAM, name), the card size and what each card shows. |
 | Settings search | Type in the box above the settings categories to find any setting and jump to it. |
 | Paste a link | Press Ctrl+V outside a text box: a Roblox link on the clipboard goes into the Play box. |
 | Discover and Servers | Find trending games or search, pick a server (players, room, ping, frame rate), and join with the accounts selected on the left. |

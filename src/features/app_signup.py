@@ -1,7 +1,8 @@
 """
 features/app_signup.py
-Account Creator, Roblox app mode: creates accounts in the Roblox app itself
-(RobloxPlayerBeta.exe --app) instead of a browser.
+Roblox app mode, for the Account Creator and for Add Account: creates accounts in the
+Roblox app itself (RobloxPlayerBeta.exe --app) instead of a browser, or opens the app
+signed out so the user can sign in to an account there (sign_in).
 
 One account at a time, because every copy of the app shares one sign-in file
 (%LOCALAPPDATA%\\Roblox\\LocalStorage\\RobloxCookies.dat):
@@ -171,7 +172,12 @@ def read_app_cookie(path: Path | None = None) -> str:
         raw = (path or cookie_file()).read_bytes()
     except OSError:
         return ""
-    if not raw.strip():
+    return cookie_from_bytes(raw)
+
+
+def cookie_from_bytes(raw: bytes | None) -> str:
+    """The .ROBLOSECURITY in the contents of a RobloxCookies.dat, or ""."""
+    if not raw or not raw.strip():
         return ""
     try:
         blob = base64.b64decode(json.loads(raw.decode("utf-8")).get("CookiesData") or "")
@@ -278,6 +284,10 @@ class _SignedOutStorage:
     def __init__(self):
         self._saved: dict[Path, bytes | None] = {}
         self._resume = False
+
+    def saved_cookie(self) -> bytes | None:
+        """What RobloxCookies.dat held before it was emptied (the user's own sign-in)."""
+        return self._saved.get(cookie_file())
 
     def __enter__(self):
         from features import account_actions
@@ -772,11 +782,14 @@ def _create_one(manager, exe: str, profile: dict, log) -> OperationResult:
             presence_mod.include_pid(process.pid)
 
 
-def _drive(manager, exe: str, profile: dict, log, started: list) -> OperationResult:
+def _open_app(exe: str, log, started: list):
+    """Starts the app and waits for its window: (process, hwnd, dialog retry). hwnd is 0
+    when no window showed up."""
     import features.presence as presence_mod
 
     hwnd = 0
     retry = None
+    process = None
     for launch in range(3):          # the app can quit by itself before its window shows
         if _cancel.is_set():
             break
@@ -796,6 +809,11 @@ def _drive(manager, exe: str, profile: dict, log, started: list) -> OperationRes
             hwnd = _window_for(process.pid)
         if hwnd or process.poll() is None:
             break
+    return process, hwnd, retry
+
+
+def _drive(manager, exe: str, profile: dict, log, started: list) -> OperationResult:
+    process, hwnd, retry = _open_app(exe, log, started)
     if not hwnd:
         return OperationResult.failure(
             "APP_WINDOW_MISSING", "Roblox App Did Not Open",
@@ -959,3 +977,90 @@ def create_accounts(
         _progress_state.update(callback=None)
         _run_lock.release()
     return created, failures
+
+
+# Add Account: sign in to an existing account in the app
+
+SIGN_IN_TIMEOUT_SECONDS = 600
+
+
+def sign_in(manager, settings: dict, log=print) -> OperationResult:
+    """Opens the Roblox app signed out; the user signs in there (password, Quick Login, a
+    passkey, whatever Roblox offers), and the account the app signs in is saved. The app is
+    closed and the user's own app sign-in is put back afterwards.
+
+    A sign-in that is not new is skipped and waited past: the user's own app sign-in, and
+    the sign-ins of saved accounts, which a running client can write into the shared file."""
+    exe = find_player_exe(settings)
+    if not exe:
+        return OperationResult.failure(
+            "ROBLOX_NOT_INSTALLED", "Roblox Player Not Found",
+            "RobloxPlayerBeta.exe was not found. Install Roblox or set a custom launcher "
+            "that points at RobloxPlayerBeta.exe.",
+        )
+    if not _run_lock.acquire(blocking=False):
+        return OperationResult.failure(
+            "APP_SIGNUP_BUSY", "Roblox App Is Busy",
+            "The Roblox app is already being used to add or create an account.",
+        )
+    import features.presence as presence_mod
+
+    _cancel.clear()
+    started: list[subprocess.Popen] = []
+    cookie, why = "", ""
+    try:
+        known = {
+            str(data.get("cookie") or "") for data in list(manager.accounts.values())
+            if isinstance(data, dict)
+        }
+        with _SignedOutStorage() as storage:
+            skip = (known | {cookie_from_bytes(storage.saved_cookie())}) - {""}
+            try:
+                cookie, why = _wait_for_sign_in(exe, skip, log, started)
+            finally:
+                for process in started:     # closed before the user's files go back
+                    _end(process)
+    except Exception as exc:
+        print(f"[Add Account] Roblox app sign-in error: {exc}")
+        return OperationResult.failure(
+            "APP_SIGNIN_ERROR", "Roblox App Sign-In Failed", str(exc), retryable=True,
+        )
+    finally:
+        for process in started:
+            presence_mod.include_pid(process.pid)
+        _run_lock.release()
+    if not cookie:
+        return OperationResult.failure("APP_SIGNIN_UNFINISHED", "No Account Signed In", why, retryable=True)
+    return manager.import_cookie_account_result(cookie)
+
+
+def _wait_for_sign_in(exe: str, skip: set[str], log, started: list) -> tuple[str, str]:
+    """(cookie, "") once the app signs a new account in, else ("", why not)."""
+    process, hwnd, retry = _open_app(exe, log, started)
+    if not hwnd:
+        return "", "The Roblox app window did not appear."
+    _place(hwnd, *_CLIENT_SIZE)
+    # Centred and in front, but not kept on top: the user may need a password manager.
+    _U32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0001 | 0x0002)      # HWND_NOTOPMOST
+    try:
+        win32gui.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    log("Sign in to the account in the Roblox app window.")
+    deadline = time.monotonic() + SIGN_IN_TIMEOUT_SECONDS
+    while time.monotonic() < deadline and not _cancel.is_set():
+        if retry is not None:
+            retry.handle()
+        cookie = read_app_cookie()
+        if cookie and cookie not in skip:
+            time.sleep(2.0)          # let the app finish its own sign-in calls
+            return cookie, ""
+        if process is not None and process.poll() is not None:
+            cookie = read_app_cookie()
+            if cookie and cookie not in skip:
+                return cookie, ""
+            return "", "The Roblox app was closed before an account was signed in."
+        time.sleep(1.0)
+    if _cancel.is_set():
+        return "", "Sign-in was stopped."
+    return "", f"No account was signed in within {SIGN_IN_TIMEOUT_SECONDS // 60} minutes."
