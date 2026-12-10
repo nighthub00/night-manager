@@ -16,7 +16,9 @@ import psutil
 import requests
 from typing import Callable, Optional
 from classes.roblox_api import RobloxAPI
-from features import client_tracker, discord_alerts
+from features import (
+    account_standing, activity_log, client_tracker, disconnect_reasons, discord_alerts, outage,
+)
 import features.presence as presence_mod
 import features.settings_store as settings_store
 from utils.app_paths import get_data_dir
@@ -70,8 +72,9 @@ def _has_internet(timeout: int = 3) -> bool:
         checked_at, cached = _INTERNET_CACHE
         if now - checked_at < 10.0:
             return cached
-    for url in ("https://www.google.com/generate_204",
-                "https://www.cloudflare.com/cdn-cgi/trace"):
+    # Only Roblox is asked: if Roblox can't be reached, a launch can't work either.
+    for url in ("https://www.roblox.com/robots.txt",
+                "https://apis.roblox.com/"):
         try:
             if requests.get(url, timeout=timeout).status_code < 500:
                 with _INTERNET_LOCK:
@@ -230,7 +233,33 @@ _STOPS = {
     "left": "you left the game",
     "elsewhere": "account signed in elsewhere",
     "challenge": "Roblox wants a human check, open the account in a browser",
+    "standing": "the account is banned or locked",
 }
+# Waiting for memory: launch anyway after this long, so a full PC never stalls rejoins forever.
+_ROOM_WAIT_MAX_SECONDS = 600.0
+_ROOM_MIN_PERCENT = 92.0
+
+
+def room_for_client(account: str) -> tuple[bool, str]:
+    """Whether one more client fits in the PC's memory right now, and why not."""
+    settings = settings_store.load()
+    if not settings.get("wait_for_room", True):
+        return True, ""
+    if account in (settings.get("full_quality_accounts") or []):
+        return True, ""
+    clients = client_tracker.get_tracker().clients()
+    if not clients:
+        return True, ""
+    try:
+        memory = psutil.virtual_memory()
+    except (psutil.Error, OSError):
+        return True, ""
+    sizes = [c.private_mb for c in clients if c.private_mb > 0]
+    need = max(700.0, (sum(sizes) / len(sizes)) if sizes else 900.0) * 1.15
+    available = memory.available / 1048576
+    if memory.percent < _ROOM_MIN_PERCENT or available >= need:
+        return True, ""
+    return False, f"memory {memory.percent:.0f}% used, {available:.0f} MB free, about {need:.0f} MB needed"
 
 
 def _signed_in_elsewhere(reason: str) -> bool:
@@ -308,6 +337,8 @@ class AutoRejoinWorker:
         self._owned_processes: set[RobloxProcessIdentity] = set()
         self._next_presence = 0.0
         self._presence_fails = 0
+        self._last_reason = ""
+        self._outage_tries = 0
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -348,6 +379,27 @@ class AutoRejoinWorker:
         if not self.config.get("check_internet", True):
             return True
         return _has_internet()
+
+    def _wait_for_room(self) -> bool:
+        """Waits while one more client wouldn't fit in memory, at most 10 minutes. False
+        when Auto-Rejoin was stopped meanwhile."""
+        deadline = time.monotonic() + _ROOM_WAIT_MAX_SECONDS
+        said = False
+        while not self._stop.is_set():
+            fits, why = room_for_client(self.account)
+            if fits:
+                return True
+            if time.monotonic() >= deadline:
+                print(f"[Auto-Rejoin] [{self.account}] Still no room after 10 min ({why}); launching anyway")
+                return True
+            if not said:
+                said = True
+                print(f"[Auto-Rejoin] [{self.account}] Waiting for room: {why}")
+                activity_log.record("waiting", self.account, why)
+            self._emit(f"Waiting for room ({why})")
+            if self._stop.wait(15):
+                return False
+        return False
 
     def _launch_and_track(
         self,
@@ -490,6 +542,9 @@ class AutoRejoinWorker:
         identity = self._process_identity
         client = tracker.get(identity) if identity else None
         facts = client.facts if client else None
+        if identity:
+            # Kept while relaunches fail (no client then), so every retry follows the first drop.
+            self._last_reason = facts.reason if facts else ""
 
         if not identity or not _identity_matches(identity):
             # Gone. Its log says whether the player left or Roblox dropped it.
@@ -585,6 +640,11 @@ class AutoRejoinWorker:
         if not user_id:
             self._emit("ERROR: cannot resolve user ID")
             return
+        if account_standing.blocks_relaunch(acc_data):
+            standing = account_standing.LABELS.get(account_standing.get(acc_data), "blocked")
+            self._emit(f"STOPPED: account is {standing.lower()}")
+            print(f"[Auto-Rejoin] [{self.account}] Not started: the account is {standing.lower()}")
+            return
 
         stagger = random.uniform(4.0, 8.0)
         if self._stop.wait(stagger):
@@ -617,6 +677,8 @@ class AutoRejoinWorker:
                         return
                 if self._stop.is_set():
                     return
+                if not self._wait_for_room():
+                    return
 
                 ok = self._launch_and_track(
                     str(user_id),
@@ -629,11 +691,13 @@ class AutoRejoinWorker:
                     break
 
                 retry_count += 1
+                in_outage = outage.active() and not outage.expired()
                 self._emit(f"Launch failed ({retry_count}/{max_retries})")
-                if retry_count >= max_retries:
+                if retry_count >= max_retries and not in_outage:
                     self._emit("STOPPED: max retries")
+                    activity_log.record("gave_up", self.account, "launch failed too often")
                     return
-                if self._wait(check_interval):
+                if self._wait(outage.wait_for(retry_count - 1) if in_outage else check_interval):
                     return
 
         self._emit(f"ACTIVE - Place {place_id}")
@@ -658,15 +722,47 @@ class AutoRejoinWorker:
                     continue
 
                 settings = settings_store.load()
+                reason = self._last_reason
+                fresh_drop = self._process_identity is not None
+                policy = disconnect_reasons.policy(reason) if trouble == "disconnected" else disconnect_reasons.REJOIN
+                if policy == disconnect_reasons.NEVER:
+                    code = disconnect_reasons.code_of(reason)
+                    trouble = "left" if code == 285 else ("elsewhere" if code in (264, 273) else "never")
                 if trouble == "left" and settings.get("recovery_rejoin_after_leave", False):
                     trouble = "disconnected"
-                if trouble in _STOPS:
-                    message = _STOPS[trouble]
+                    policy = disconnect_reasons.REJOIN
+                if trouble == "challenge":
+                    if account_standing.set_standing(self.manager, self.account, account_standing.LOCKED):
+                        try:
+                            self.manager.save_accounts()
+                        except Exception:
+                            pass
+                if trouble not in ("left", "elsewhere", "never", "challenge") and account_standing.blocks_relaunch(
+                    self.manager.accounts.get(self.account)
+                ):
+                    trouble = "standing"
+                if fresh_drop and trouble in _TROUBLE_LABELS:
+                    plain = disconnect_reasons.plain(reason)
+                    activity_log.record_once(
+                        "dropped", self.account,
+                        f"{_TROUBLE_LABELS[trouble]}: {plain}" if plain else _TROUBLE_LABELS[trouble],
+                    )
+                    if trouble == "disconnected" and disconnect_reasons.is_outage(reason):
+                        outage.note_drop(self.account)
+                if trouble in _STOPS or trouble == "never":
+                    message = _STOPS.get(trouble) or f"not rejoined: {disconnect_reasons.plain(reason)}"
                     print(f"[Auto-Rejoin] [{self.account}] Stopped: {message}")
+                    advice = disconnect_reasons.advice(reason)
+                    if advice:
+                        print(f"[Auto-Rejoin] [{self.account}] {advice[1]}")
                     self._emit(f"STOPPED: {message}")
+                    activity_log.record("gave_up", self.account, message)
+                    if trouble not in ("left", "challenge"):
+                        discord_alerts.notify("gave_up", self.account, message[:1].upper() + message[1:] + ".")
                     break
 
-                backoff = _breaker_backoff(self.account, settings)
+                in_outage = outage.active() and not outage.expired()
+                backoff = 0.0 if in_outage else _breaker_backoff(self.account, settings)
                 if backoff is None:
                     message = (
                         f"crash breaker, {_breaker_count(self.account)} relaunches in "
@@ -675,7 +771,16 @@ class AutoRejoinWorker:
                     print(f"[Auto-Rejoin] [{self.account}] Stopped: {message}")
                     self._emit(f"STOPPED: {message}")
                     discord_alerts.notify("breaker", self.account, f"Stopped after a {message}.")
+                    activity_log.record("gave_up", self.account, message)
                     break
+                wait_note = "relaunched recently"
+                if in_outage:
+                    backoff = outage.wait_for(self._outage_tries)
+                    self._outage_tries += 1
+                    wait_note = "Roblox or the connection is down"
+                elif policy == disconnect_reasons.BACK_OFF and backoff < disconnect_reasons.BACK_OFF_SECONDS:
+                    backoff = disconnect_reasons.BACK_OFF_SECONDS
+                    wait_note = disconnect_reasons.plain(reason) or "Roblox needs a moment"
 
                 retry_count += 1
                 print(
@@ -722,7 +827,7 @@ class AutoRejoinWorker:
                 self._owned_processes.clear()
 
                 if backoff > 0:
-                    self._emit(f"Rejoining in {int(backoff)}s (relaunched recently)")
+                    self._emit(f"Rejoining in {int(backoff)}s ({wait_note})")
                     if self._stop.wait(backoff):
                         break
 
@@ -733,7 +838,13 @@ class AutoRejoinWorker:
                 if self._stop.is_set():
                     break
 
-                rejoin_jid = job_id if job_id else game_id
+                if policy == disconnect_reasons.TO_PLACE:
+                    # The server is gone or refused the account: any other server of the game.
+                    rejoin_jid = ""
+                elif not disconnect_reasons.same_server_ok(reason):
+                    rejoin_jid = job_id
+                else:
+                    rejoin_jid = job_id if job_id else game_id
                 existing_processes = find_running_processes_for_user(
                     self.manager,
                     str(user_id),
@@ -750,7 +861,10 @@ class AutoRejoinWorker:
                         f"PID {self._process_identity[0]} instead of relaunching"
                     )
                 else:
-                    _breaker_note(self.account)
+                    if not self._wait_for_room():
+                        break
+                    if not in_outage:
+                        _breaker_note(self.account)
                     ok = self._launch_and_track(
                         str(user_id),
                         place_id,
@@ -760,20 +874,30 @@ class AutoRejoinWorker:
 
                 if ok:
                     print(f"[Auto-Rejoin] [{self.account}] Rejoin successful")
+                    plain = disconnect_reasons.plain(reason)
+                    activity_log.record(
+                        "rejoined", self.account,
+                        f"after {_TROUBLE_LABELS[trouble].lower()}" + (f" ({plain})" if plain else ""),
+                    )
                     discord_alerts.notify(
                         "restarted", self.account,
-                        f"{_TROUBLE_LABELS[trouble]}; launched again into place {place_id}.",
+                        f"{_TROUBLE_LABELS[trouble]}"
+                        + (f" ({plain})" if plain else "")
+                        + f"; launched again into place {place_id}.",
                     )
                     retry_count = 0
                     self._presence_fails = 0
+                    self._last_reason = ""
+                    self._outage_tries = 0
                     self._emit(f"ACTIVE - Place {place_id}")
                     if self._stop.wait(10):
                         break
                 else:
                     self._emit(f"Launch failed ({retry_count}/{max_retries})")
-                    if retry_count >= max_retries:
+                    if retry_count >= max_retries and not in_outage:
                         self._emit("STOPPED: max retries reached")
                         print(f"[Auto-Rejoin] [{self.account}] Max retries reached, stopping.")
+                        activity_log.record("gave_up", self.account, "launch failed too often")
                         break
                     if self._wait(check_interval):
                         break

@@ -35,7 +35,15 @@ KINDS = {
     "batch": ("alert_batch", True, "Batch finished", 0x2ECC71),
     "joined": ("alert_joined", False, "Joined a game", 0x2ECC71),
     "breaker": ("alert_crash", True, "Auto-rejoin gave up", 0xE74C3C),
+    "gave_up": ("alert_crash", True, "Not rejoined", 0xF39C12),
+    "outage": ("alert_outage", True, "Roblox looks down", 0xF39C12),
+    "recovered": ("alert_outage", True, "Back after an outage", 0x2ECC71),
+    "slept": ("alert_outage", True, "The PC was asleep", 0xF39C12),
+    "standing": ("alert_standing", True, "Account needs a look", 0xE74C3C),
+    "report": ("night_report_enabled", False, "Night report", 0x4F7FE0),
 }
+# Per-client alerts that an outage sums up in one message instead.
+_OUTAGE_HELD = {"crashed", "hung", "disconnected", "restarted"}
 _url_provider: Callable[[], str] = lambda: ""
 
 
@@ -119,11 +127,16 @@ def notify(kind: str, account: str, text: str = "") -> None:
     key, default, title, colour = KINDS[kind]
     if not settings.get(key, default):
         return
+    if kind in _OUTAGE_HELD:
+        from features import outage
+
+        if outage.active():
+            return
     if account and account in (settings.get("discord_alert_muted") or []):
         return
     _POSTER.push({
         "title": title,
-        "description": f"**{account}**\n{text}".strip() if account else text,
+        "description": (f"**{account}**\n{text}".strip() if account else text)[:3900],
         "color": colour,
         "footer": {"text": _FOOTER},
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),

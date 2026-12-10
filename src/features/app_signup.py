@@ -438,7 +438,7 @@ class _App:
         return bool(win32gui.IsWindow(self.hwnd))
 
     def look(self) -> dict:
-        from features.daily_claim import screen
+        from features import screen_input as screen
 
         picture = screen.capture_rgb(self.hwnd)
         if not picture:
@@ -485,7 +485,7 @@ class _App:
 
     def _press(self, point: wintypes.POINT) -> bool:
         from features import account_actions as aa
-        from features.daily_claim import screen
+        from features import screen_input as screen
 
         if _cancel.is_set() or not _foreground_is(self.hwnd) or not self._owns(point):
             return False
@@ -507,7 +507,7 @@ class _App:
     def click_many(self, x: int, y: int, count: int) -> bool:
         """`count` real clicks on one client point (the birthday wheel steps one row a click).
         Each press is skipped unless the app is in front and owns that point."""
-        from features.daily_claim import screen
+        from features import screen_input as screen
 
         if count <= 0:
             return True
@@ -525,7 +525,7 @@ class _App:
     def type_into(self, x: int, y: int, text: str, clear: bool = False) -> bool:
         """Clicks a box and types `text`. Stops if another window takes the foreground, so a
         password never lands in the wrong program."""
-        from features.daily_claim import screen
+        from features import screen_input as screen
 
         with screen.exclusive():
             if not self.click(x, y):
@@ -586,7 +586,7 @@ class _DialogRetry:
 
     def handle(self) -> bool:
         """True while such a box is up (Retry pressed when the gap has passed)."""
-        from features.daily_claim.clients import press_dialog_retry, roblox_error_dialog
+        from features.screen_input import press_dialog_retry, roblox_error_dialog
 
         text = roblox_error_dialog(self.pid)
         if not text:

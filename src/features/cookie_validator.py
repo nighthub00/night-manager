@@ -12,10 +12,13 @@ from http.cookiejar import DefaultCookiePolicy
 from typing import Callable
 
 from classes.roblox_api import install_cookie_rotation_hook
+from features import account_standing
 
 VALID = "valid"
 INVALID = "invalid"
 UNKNOWN = "unknown"
+# Signed in, but Roblox wants a human check (or the account is moderated): not a bad cookie.
+LOCKED = "locked"
 _VALIDATION_URL = "https://users.roblox.com/v1/users/authenticated"
 _VALIDATION_ATTEMPTS = 2
 _RETRY_DELAY = 0.75
@@ -70,6 +73,8 @@ def _check(cookie: str, session: requests.Session) -> tuple[str, str, bool]:
             )
             if response.status_code == 200:
                 return VALID, "Authenticated successfully.", False
+            if account_standing.is_challenge(response):
+                return LOCKED, "Roblox wants a human check for this account.", False
             if response.status_code in (401, 403):
                 authentication_failures += 1
                 last_detail = (
@@ -117,12 +122,30 @@ class CookieValidator:
         )
         self._thread.start()
 
+    def is_running(self) -> bool:
+        return bool(self._thread and self._thread.is_alive())
+
     def stop(self, join_timeout: float = 2.0) -> bool:
         self._stop_evt.set()
         thread = self._thread
         if thread and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=max(0.0, float(join_timeout)))
         return not bool(thread and thread.is_alive())
+
+    def _update_standing(self, username: str, data: dict, status: str, cookie: str,
+                         session: requests.Session) -> bool:
+        """Banned / warned / locked, read after the sign-in check. True when it changed."""
+        if status not in (VALID, LOCKED):
+            return False
+        found = account_standing.fetch(cookie, session)
+        if found is None:
+            if status != LOCKED:
+                return False
+            found = (account_standing.LOCKED, None)
+        standing, until = found
+        if status == LOCKED and standing != account_standing.BANNED:
+            standing, until = account_standing.LOCKED, None
+        return account_standing.set_standing(self._manager, username, standing, until)
 
     def _run(self) -> None:
         account_lock = getattr(self._manager, "_accounts_lock", None)
@@ -155,7 +178,9 @@ class CookieValidator:
                 status, detail, rate_limited = _check(cookie, session)
                 if self._stop_evt.is_set():
                     break
-                changed = _set_status(self._manager, username, status) or changed
+                if status != LOCKED:
+                    changed = _set_status(self._manager, username, status) or changed
+                changed = self._update_standing(username, data, status, cookie, session) or changed
                 checked += 1
 
                 if status == INVALID:

@@ -109,9 +109,12 @@ import features.window_grid as window_grid_mod
 import features.window_operations as window_operations_mod
 import features.window_renamer as window_renamer_mod
 import features.windows_startup as windows_startup_mod
+import features.account_standing as standing_mod
+import features.activity_log as activity_log_mod
+import features.keep_awake as keep_awake_mod
+import features.outage as outage_mod
+import features.roblox_leftovers as roblox_leftovers_mod
 import features.themes as themes_mod
-from features.daily_claim.controller import DailyClaimController
-from utils.daily_claim_page import DailyClaimBridge, DailyClaimPage
 
 
 class _DragDropFilter(QObject):
@@ -470,7 +473,7 @@ NIGHTHUB_LOADER = 'loadstring(game:HttpGet("https://keys.nightshub.app/raw-loade
 UPSTREAM_REPOSITORY = "https://github.com/evanovar/RobloxAccountManager"
 ROALT_REPOSITORY = "https://github.com/inspectsoftware/RoALT"
 # The Automation hub: one sidebar tab, these pages as its sub-tabs (stack index, label).
-AUTOMATION_TABS = ((10, "Daily Claim"), (1, "Auto-Rejoin"), (2, "Anti AFK"), (3, "Multi Roblox"))
+AUTOMATION_TABS = ((1, "Auto-Rejoin"), (2, "Anti AFK"), (3, "Multi Roblox"))
 AUTOMATION_PAGES = frozenset(index for index, _ in AUTOMATION_TABS)
 
 # Line icons (24px grid, stroked) for the sidebar and toolbars.
@@ -1688,6 +1691,20 @@ class _DwmThumbnail:
         self.dest = self.source = 0
 
 
+_WM_WTSSESSION_CHANGE = 0x02B1
+_WTS_SESSION_LOCK = 7
+_WTS_SESSION_UNLOCK = 8
+
+
+def _session_change(message) -> int:
+    """The WTS_SESSION_* code of a WM_WTSSESSION_CHANGE message, else 0."""
+    try:
+        native = wintypes.MSG.from_address(int(message))
+        return int(native.wParam) if native.message == _WM_WTSSESSION_CHANGE else 0
+    except Exception:
+        return 0
+
+
 def _short_duration(seconds: float) -> str:
     minutes = int(seconds // 60)
     if minutes < 60:
@@ -1756,7 +1773,10 @@ class _ClientCard(QFrame):
         self.snapshot = snapshot
         self.name_lbl.setText(snapshot.get("username") or f"PID {snapshot.get('pid')}")
         state = "not responding" if snapshot.get("hung") else snapshot.get("state", "")
+        if state == "disconnected" and snapshot.get("reason_plain"):
+            state = f"disconnected: {snapshot['reason_plain']}"
         self.state_lbl.setText(state)
+        self.state_lbl.setToolTip(snapshot.get("reason") or "")
         place = str(snapshot.get("place_id") or "")
         self.game_lbl.setText(game_name or (f"Place {place}" if place else "Not in a game yet"))
         parts = [
@@ -2325,9 +2345,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._shutdown_cleanup_done = False
         self._page_hosts: dict[int, _DetachablePageHost] = {}
         self._detached_windows: dict[int, _DetachedPageWindow] = {}
-        self._automation_last = int(actions.get_ui_setting("automation_last_page", 10) or 10)
+        self._automation_last = int(actions.get_ui_setting("automation_last_page", 1) or 1)
         if self._automation_last not in AUTOMATION_PAGES:
-            self._automation_last = 10
+            self._automation_last = 1
         self._page_names = {
             0: "Accounts",
             1: "Auto-Rejoin",
@@ -2338,7 +2358,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             6: "About",
             8: "Charts",
             9: "Clients",
-            10: "Daily Claim",
         }
         self._page_subtitles = {
             0: "Launch, organize and manage your Roblox accounts",
@@ -2351,7 +2370,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             7: "Secure your saved accounts before you start",
             8: "Trending Roblox games: search one and join it with any account",
             9: "Every running client, live: what it is doing and what it uses",
-            10: "Claim Anime Dice's daily reward for many accounts, a few clients at a time",
         }
         self._window_grid_hotkey_registered = False
         self._window_grid_hotkey_hwnd = 0
@@ -2449,6 +2467,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._cv_mod = cookie_validator_mod
         self._cv_validator = None
         self._invalid_badges: dict[str, QLabel] = {}
+        self._standing_tags: dict[str, QLabel] = {}
+        self._away_since: float | None = None
+        self._session_notify_hwnd = 0
+        self._last_signin_check = time.time()
         self._account_avatar_containers: dict[str, QWidget] = {}
         self._account_name_labels: dict[str, QLabel] = {}
         self._account_rows: dict[str, QWidget] = {}
@@ -2968,7 +2990,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             6: self._build_donations_panel,
             8: self._build_charts_panel,
             9: self._build_clients_panel,
-            10: self._build_daily_claim_panel,
         }
 
         for index, page_name in self._page_names.items():
@@ -3026,6 +3047,153 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         super().showEvent(event)
         # Re-applied on every show: toggling Always on Top recreates the native window.
         _round_window_corners(self)
+        self._register_session_notifications()
+
+    def _register_session_notifications(self) -> None:
+        """Windows tells this window when the session locks and unlocks (While you were away)."""
+        try:
+            hwnd = int(self.winId())
+            if hwnd and hwnd != self._session_notify_hwnd:
+                if ctypes.windll.wtsapi32.WTSRegisterSessionNotification(wintypes.HWND(hwnd), 0):
+                    self._session_notify_hwnd = hwnd
+        except Exception as exc:
+            print(f"[WARNING] Session notifications unavailable: {exc}")
+
+    def _mark_away(self) -> None:
+        if self._away_since is None:
+            self._away_since = time.time()
+
+    def _show_away_summary(self) -> None:
+        """After 2 hours or more away (Windows locked, or the app in the tray), sum up what
+        happened to each account meanwhile."""
+        since = self._away_since
+        self._away_since = None
+        if since is None or time.time() - since < 2 * 3600:
+            return
+        text = activity_log_mod.summary_text(since)
+        if not text:
+            return
+        away = _short_duration(time.time() - since)
+        box = QMessageBox(self)
+        box.setWindowTitle("While You Were Away")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(f"Away for {away}. What happened meanwhile:")
+        box.setInformativeText(text)
+        activity = box.addButton("Open Activity", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.setModal(False)
+        box.buttonClicked.connect(lambda button: self._show_activity_log() if button is activity else None)
+        box.show()
+
+    def _night_report_mark_today(self) -> None:
+        """Turning the report on (or moving its time) after today's time has passed waits for
+        tomorrow instead of posting at once."""
+        if self._night_report_due(actions.load_ui_settings(), ignore_last=True):
+            actions.save_ui_setting("night_report_last", time.strftime("%Y-%m-%d"))
+
+    @staticmethod
+    def _night_report_due(settings: dict, ignore_last: bool = False) -> bool:
+        text = str(settings.get("night_report_time", "08:00") or "08:00")
+        try:
+            hour, minute = (int(part) for part in text.split(":", 1))
+        except ValueError:
+            hour, minute = 8, 0
+        now = time.localtime()
+        if (now.tm_hour, now.tm_min) < (hour, minute):
+            return False
+        return ignore_last or settings.get("night_report_last") != time.strftime("%Y-%m-%d")
+
+    def _night_report_tick(self, settings: dict) -> None:
+        if not settings.get("night_report_enabled", False) or not self._night_report_due(settings):
+            return
+        actions.save_ui_setting("night_report_last", time.strftime("%Y-%m-%d"))
+        text = activity_log_mod.summary_text(time.time() - 24 * 3600) or "A quiet day: nothing dropped."
+        discord_alerts_mod.notify("report", "", "Last 24 hours:\n" + text)
+        print("[INFO] Night report posted to Discord")
+
+    def _show_activity_log(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Activity")
+        dialog.resize(820, 480)
+        lay = QVBoxLayout(dialog)
+        filters = QHBoxLayout()
+        account_box = QComboBox()
+        account_box.addItem("All accounts", "")
+        for name in sorted(self.manager.accounts, key=str.lower):
+            account_box.addItem(name, name)
+        filters.addWidget(account_box)
+        kind_box = QComboBox()
+        kind_box.addItem("Everything", "")
+        for key, label in activity_log_mod.KINDS.items():
+            kind_box.addItem(label, key)
+        filters.addWidget(kind_box)
+        filters.addStretch(1)
+        count_lbl = QLabel("")
+        count_lbl.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        filters.addWidget(count_lbl)
+        lay.addLayout(filters)
+        tree = QTreeWidget()
+        tree.setHeaderLabels(["When", "What", "Account", "Detail"])
+        tree.setRootIsDecorated(False)
+        for column, width in enumerate((120, 150, 150)):
+            tree.setColumnWidth(column, width)
+        lay.addWidget(tree, 1)
+        shown: list[dict] = []
+
+        def _fill():
+            kind = kind_box.currentData()
+            rows = activity_log_mod.entries(
+                account=account_box.currentData() or "", kinds={kind} if kind else None,
+            )
+            shown[:] = rows
+            tree.clear()
+            for row in rows[:3000]:
+                tree.addTopLevelItem(QTreeWidgetItem([
+                    time.strftime("%d %b %H:%M:%S", time.localtime(float(row.get("at", 0) or 0))),
+                    activity_log_mod.KINDS.get(row.get("kind", ""), row.get("kind", "")),
+                    row.get("account", ""),
+                    row.get("detail", ""),
+                ]))
+            count_lbl.setText(f"{len(rows)} line{'s' if len(rows) != 1 else ''}, last 14 days")
+
+        account_box.currentIndexChanged.connect(lambda _i: _fill())
+        kind_box.currentIndexChanged.connect(lambda _i: _fill())
+        _fill()
+
+        def _export():
+            path, _ = QFileDialog.getSaveFileName(
+                dialog, "Export Activity", f"activity-{time.strftime('%Y%m%d')}.csv", "CSV (*.csv)",
+            )
+            if not path:
+                return
+            try:
+                count = activity_log_mod.export_csv(path, shown)
+            except OSError as exc:
+                _show_error(dialog, "Export Failed", str(exc))
+                return
+            _show_info(dialog, "Exported", f"Saved {count} line(s) to\n{path}")
+
+        def _clear():
+            if QMessageBox.question(
+                dialog, "Clear Activity", "Delete every activity line?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            ) == QMessageBox.StandardButton.Yes:
+                activity_log_mod.clear()
+                _fill()
+
+        buttons = QHBoxLayout()
+        export_btn = QPushButton("Export CSV...")
+        export_btn.clicked.connect(_export)
+        buttons.addWidget(export_btn)
+        clear_btn = QPushButton("Clear")
+        clear_btn.clicked.connect(_clear)
+        buttons.addWidget(clear_btn)
+        buttons.addStretch(1)
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(dialog.accept)
+        buttons.addWidget(close_btn)
+        lay.addLayout(buttons)
+        dialog.exec()
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -3348,7 +3516,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             ("Accounts", "accounts", 0),
             ("Clients", "clients", 9),
             ("Charts", "chart", 8),
-            ("Automation", "bolt", 10),
+            ("Automation", "bolt", 1),
             ("SYSTEM", None, None),
             ("Settings", "settings", 4),
             ("Console", "console", 5),
@@ -5506,8 +5674,29 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             ("alert_restart", "Auto-rejoin restarts", True),
             ("alert_batch", "Finished batches", True),
             ("alert_joined", "A client got into a game", False),
+            ("alert_outage", "Outages, recoveries and the PC sleeping", True),
+            ("alert_standing", "Banned, warned or locked accounts", True),
         ):
             f.addLayout(_sub_indent(_chk(key, label, "", default=default)))
+
+        f.addWidget(_sec("NIGHT REPORT"))
+        f.addWidget(_chk(
+            "night_report_enabled", "Post a report once a day",
+            "At the time below, one message sums up the last 24 hours: drops, rejoins,\n"
+            "accounts not rejoined and why, outages, and accounts that need a look.\n"
+            "Needs Post client alerts and the webhook on.",
+            on_change=lambda value: value and self._night_report_mark_today(),
+        ))
+        report_time = QTimeEdit(QTime.fromString(str(S.get("night_report_time", "08:00") or "08:00"), "HH:mm"))
+        report_time.setDisplayFormat("HH:mm")
+        report_time.setFixedWidth(104)
+        report_time.timeChanged.connect(
+            lambda value: (
+                actions.save_ui_setting("night_report_time", value.toString("HH:mm")),
+                self._night_report_mark_today(),
+            )
+        )
+        f.addLayout(_sub_indent(report_time))
 
         f.addWidget(_sec("RICH PRESENCE"))
         f.addWidget(_chk(
@@ -5954,6 +6143,27 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             "recovery_rejoin_after_leave", "Rejoin even after I leave a game myself",
             "Off: leaving with the in-game Leave button stops Auto-Rejoin for that account.",
         ))
+        f.addWidget(_sec("OVERNIGHT"))
+        f.addWidget(_note(
+            "Auto-Rejoin reads why Roblox dropped a client: a shut-down server is rejoined on "
+            "another server, connection trouble waits longer first, and a ban from the game, a "
+            "join from another device or leaving on purpose is not rejoined. When 3 or more "
+            "accounts drop within 30 s it counts as an outage: one alert, and tries continue for "
+            "up to 12 hours. Banned and locked accounts are never relaunched."
+        ))
+        f.addWidget(_chk(
+            "keep_pc_awake", "Keep the PC awake while clients run",
+            "Windows doesn't sleep on its idle timer while a Roblox client runs (the screen\n"
+            "may still turn off). If the PC sleeps anyway, it is noted in Activity.",
+            default=True,
+        ))
+        f.addWidget(_chk(
+            "wait_for_room", "Wait for room before relaunching",
+            "When memory is over 92% used and one more client wouldn't fit, a relaunch\n"
+            "waits (up to 10 minutes) instead of starting a client that crashes.\n"
+            "Main accounts (Performance) always launch.",
+            default=True,
+        ))
         f.addWidget(_sec("CRASH BREAKER"))
         f.addWidget(_note(
             "Stops relaunching an account that keeps failing, with a longer wait after each relaunch."
@@ -5966,9 +6176,16 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             "Within", _spin("recovery_breaker_window_min", 1, 240, 10, " min"),
             "The time window the relaunches are counted in.",
         ))
+        history_row = QHBoxLayout()
+        activity_btn = QPushButton("Activity")
+        activity_btn.setToolTip("What happened to the clients and accounts over the last 14 days.")
+        activity_btn.clicked.connect(self._show_activity_log)
+        history_row.addWidget(activity_btn)
         history_btn = QPushButton("Crash History")
         history_btn.clicked.connect(self._show_crash_history)
-        f.addWidget(history_btn)
+        history_row.addWidget(history_btn)
+        history_row.addStretch(1)
+        f.addLayout(history_row)
         f.addStretch(1)
 
         # Automation (Page 8)
@@ -6008,6 +6225,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         shutdown_row.addWidget(self._auto_shutdown_status)
         shutdown_row.addStretch(1)
         f.addLayout(shutdown_row)
+        f.addLayout(_sub_indent(_chk(
+            "auto_shutdown_clients_only", "Only close the clients, keep the PC on",
+            "At the set time, every client closes and Auto-Rejoin stops; the PC stays on.",
+            on_change=lambda _value: self._update_auto_shutdown_status(),
+        ), 0))
         self._update_auto_shutdown_status()
 
         f.addWidget(_sec("ROBLOX LOGS"))
@@ -7035,8 +7257,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     # Cookie Validator
     def _start_cookie_validator(self) -> None:
-        if self._cv_validator is not None:
+        if self._cv_validator is not None and self._cv_validator.is_running():
             return
+        self._last_signin_check = time.time()
         self._cv_validator = self._cv_mod.CookieValidator(
             self.manager,
             on_result=lambda u, status: self._bridge.cookie_validated.emit(
@@ -7052,6 +7275,29 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             username,
             status == self._cv_mod.INVALID,
         )
+        tag = self._standing_tags.get(username)
+        if tag is not None:
+            self._style_standing_tag(tag, self.manager.accounts.get(username))
+
+    @staticmethod
+    def _style_standing_tag(tag: QLabel, data) -> None:
+        """A small BANNED / LOCKED / WARNED tag next to an account's name (hidden when fine)."""
+        standing = standing_mod.get(data)
+        label = standing_mod.LABELS.get(standing, "")
+        tag.setVisible(bool(label))
+        if not label:
+            return
+        colour = WARN if standing == standing_mod.WARNED else DANGER
+        tag.setText(label.upper())
+        tag.setStyleSheet(
+            f"color: {colour}; border: 1px solid {colour}; border-radius: 3px; "
+            "padding: 0 4px; font-size: 9px; font-weight: 600; letter-spacing: 1px;"
+        )
+        note = standing_mod.NOTES.get(standing, "")
+        until = data.get("standing_until") if isinstance(data, dict) else None
+        if standing == standing_mod.BANNED and until:
+            note += "\nUntil " + time.strftime("%d %b %Y %H:%M", time.localtime(float(until)))
+        tag.setToolTip(note)
 
     def _apply_cookie_status_to_row(self, username: str, flagged: bool) -> None:
         badge = self._invalid_badges.get(username)
@@ -7085,17 +7331,31 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     def _guard_invalid(self, usernames: list[str]) -> bool:
         bad = [u for u in usernames if self._is_account_invalid(u)]
-        if not bad:
+        blocked = [
+            u for u in usernames
+            if standing_mod.get(self.manager.accounts.get(u)) in (standing_mod.BANNED, standing_mod.LOCKED)
+        ]
+        if not bad and not blocked:
             return True
-        names = ", ".join(bad)
+        parts = []
+        if bad:
+            parts.append(
+                "Cookie validation received repeated unauthorized responses for:\n\n  "
+                + ", ".join(bad)
+            )
+        if blocked:
+            parts.append(
+                "Roblox banned or locked:\n\n  " + ", ".join(
+                    f"{u} ({standing_mod.LABELS[standing_mod.get(self.manager.accounts.get(u))].lower()})"
+                    for u in blocked
+                )
+            )
         reply = QMessageBox.question(
             self,
-            "Cookie May Be Invalid",
-            f"The following account(s) received repeated unauthorized "
-            f"responses during cookie validation:\n\n  {names}\n\n"
-            "Would you like to try launching anyway?",
+            "Check These Accounts",
+            "\n\n".join(parts) + "\n\nWould you like to try launching anyway?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
+            QMessageBox.StandardButton.Yes if not blocked else QMessageBox.StandardButton.No,
         )
         return reply == QMessageBox.StandardButton.Yes
 
@@ -8009,6 +8269,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._ar_refresh_list()
 
     def nativeEvent(self, event_type, message):
+        session_change = _session_change(message)
+        if session_change == _WTS_SESSION_LOCK:
+            self._mark_away()
+        elif session_change == _WTS_SESSION_UNLOCK:
+            QTimer.singleShot(1500, self._show_away_summary)
         if window_grid_mod.is_hotkey_message(message, window_grid_mod.PANIC_HOTKEY_ID):
             print("[WARNING] Stop All hotkey pressed")
             self._stop_everything(confirm=False)
@@ -8142,6 +8407,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._restore_detached_pages_from_tray()
             self.raise_()
             self.activateWindow()
+            QTimer.singleShot(500, self._show_away_summary)
         except Exception as exc:
             print(f"[ERROR] Failed to restore UI from system tray: {exc}")
             _show_error(
@@ -8199,7 +8465,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             client_tracker_mod.shutdown,
             client_limits_mod.release_all,
             lambda: free_resize_mod.get().stop(),
-            lambda: self._daily_claim.shutdown() if getattr(self, "_daily_claim", None) else None,
             discord_rpc_mod.PRESENCE.stop,
             _stop_app_signup,
         ):
@@ -8295,6 +8560,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         )
         if hide_to_tray and not self._tray_exit_requested:
             self._tray_restore_maximized = self.isMaximized()
+            self._mark_away()
             event.ignore()
             self._hide_detached_pages_for_tray()
             self.hide()
@@ -8630,6 +8896,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._invalid_badges.clear()
         self._account_avatar_containers.clear()
         self._account_name_labels.clear()
+        self._standing_tags.clear()
         self._account_rows.clear()
         account_items = list(self.manager.accounts.items())
         activity_enabled = bool(
@@ -8720,6 +8987,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 )
             row_lay.addWidget(name_lbl)
             self._account_name_labels[username] = name_lbl
+            standing_tag = QLabel()
+            self._style_standing_tag(standing_tag, data)
+            row_lay.addWidget(standing_tag)
+            self._standing_tags[username] = standing_tag
 
             if note: # Note display
                 sep = QLabel("\u2022")
@@ -9572,10 +9843,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         tracker.add_listener(_listen)
         tracker.add_tick_hook(client_limits_mod.plan_tick)
         tracker.add_tick_hook(lambda clients: free_resize_mod.get().set_pids({c.pid for c in clients}))
+        tracker.add_tick_hook(keep_awake_mod.tick)
+        threading.Thread(target=roblox_leftovers_mod.sweep, daemon=True, name="RobloxLeftovers").start()
         if actions.get_ui_setting("free_resize_enabled", False):
             free_resize_mod.get().start()
         self._apply_discord_presence()
-        self._start_daily_claim()
 
         # Housekeeping that runs while the app is open.
         self._housekeeping_timer = QTimer(self)
@@ -9603,6 +9875,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if now - self._last_roblox_check >= 3600:
             self._last_roblox_check = now
             self._start_roblox_update_check()
+        # Sign-in checks (cookies, bans, locks) every 6 hours, like at start.
+        if now - self._last_signin_check >= 6 * 3600:
+            self._start_cookie_validator()
+        self._night_report_tick(settings)
         shutdown_at = float(settings.get("auto_shutdown_at", 0) or 0)
         if shutdown_at and now >= shutdown_at:
             actions.save_ui_setting("auto_shutdown_at", 0)
@@ -9664,32 +9940,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if event == "ended":
             kind = snapshot.get("kind", "")
             if kind in ("crashed", "hung", "disconnected"):
-                reason = snapshot.get("reason") or ""
+                reason = snapshot.get("reason_plain") or snapshot.get("reason") or ""
                 discord_alerts_mod.notify(kind, name, reason)
             threading.Thread(target=launch_settings_mod.settle, daemon=True, name="launch-settings-settle").start()
         elif event == "joined":
             place = str(snapshot.get("place_id") or "")
             discord_alerts_mod.notify("joined", name, self._game_names.get(place) or f"Place {place}")
-
-    def _start_daily_claim(self) -> None:
-        """Daily Claim Manager: reconcile a session a crash cut short, then run the schedule."""
-        self._daily_claim_bridge = DailyClaimBridge(self)
-        self._daily_claim = DailyClaimController(self.manager, on_event=self._daily_claim_bridge.event.emit)
-
-        def _recover():
-            try:
-                self._daily_claim.recover()
-            except Exception as exc:
-                print(f"[ERROR] Daily Claim recovery: {type(exc).__name__}: {exc}")
-            self._daily_claim.start_scheduler()
-
-        threading.Thread(target=_recover, daemon=True, name="DailyClaim-recover").start()
-
-    def _build_daily_claim_panel(self) -> QWidget:
-        return DailyClaimPage(
-            self._daily_claim, self._daily_claim_bridge,
-            self._get_selected_usernames, groups.get_group_names,
-        )
 
     def _build_clients_panel(self) -> QWidget:
         """Clients: two sub-pages. Running shows every client live; Layout plans where they go."""
@@ -10747,6 +11003,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         for worker in list(self._ar_workers.values()):
             worker.stop(join_timeout=0.2)
         self._ar_workers.clear()
+        outage_mod.reset()
         if self._ar_list is not None:
             self._ar_refresh_list()
         tracker = client_tracker_mod.get_tracker(self.manager)
@@ -11020,11 +11277,17 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     def _update_auto_shutdown_status(self) -> None:
         at = float(actions.get_ui_setting("auto_shutdown_at", 0) or 0)
+        what = "Close clients" if actions.get_ui_setting("auto_shutdown_clients_only", False) else "Shut down"
         self._auto_shutdown_status.setText(
-            f"Set for {time.strftime('%a %H:%M', time.localtime(at))}" if at else "Off"
+            f"{what} at {time.strftime('%a %H:%M', time.localtime(at))}" if at else "Off"
         )
 
     def _run_auto_shutdown(self) -> None:
+        if actions.get_ui_setting("auto_shutdown_clients_only", False):
+            print("[INFO] Set time reached: closing every client and stopping Auto-Rejoin")
+            activity_log_mod.record("closed_all", "", "at the set time")
+            self._stop_everything(confirm=False)
+            return
         print("[WARNING] Auto-shutdown: closing every client; the PC shuts down in 60 s (run 'shutdown /a' to stop it)")
         self._stop_everything(confirm=False)
         subprocess.Popen(

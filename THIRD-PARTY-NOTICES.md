@@ -8,7 +8,10 @@ Roblox client logs (`features/roblox_logs.py`), the client tracker and recovery 
 (`features/client_tracker.py`, `features/auto_rejoin.py`), per-client limits
 (`features/client_limits.py`), launch-time graphics settings (`features/launch_settings.py`),
 free resizing (`features/free_resize.py`), Discord alerts and rich presence, the bandwidth
-policy, Roblox update checks, performance profiles and the release-signing scheme.
+policy, Roblox update checks, performance profiles and the release-signing scheme; and, from
+1.3.0, the disconnect-reason table (`features/disconnect_reasons.py`), outage handling
+(`features/outage.py`), account standing (`features/account_standing.py`) and the Roblox
+leftovers sweep (`features/roblox_leftovers.py`).
 
 ```
 MIT License

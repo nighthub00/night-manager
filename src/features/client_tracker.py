@@ -23,7 +23,7 @@ import win32con
 import win32gui
 import win32process
 
-from features import client_history, roblox_logs
+from features import activity_log, client_history, disconnect_reasons, outage, roblox_logs
 import features.presence as presence_mod
 import features.settings_store as settings_store
 
@@ -54,6 +54,7 @@ class TrackedClient:
     closing: bool = False
     seen_joins: int = 0
     followed: bool = False
+    challenge_noted: bool = False
 
     @property
     def key(self) -> tuple[int, float]:
@@ -97,6 +98,7 @@ class TrackedClient:
             "place_id": facts.place_id,
             "job_id": facts.job_id,
             "reason": facts.reason,
+            "reason_plain": disconnect_reasons.plain(facts.reason) if facts.reason else "",
             "uptime": self.uptime,
             "cpu_percent": self.cpu_percent,
             "rss_mb": self.rss_mb,
@@ -157,6 +159,8 @@ class ClientTracker:
         self._manager = manager
         self._lock = threading.RLock()
         self._clients: dict[tuple[int, float], TrackedClient] = {}
+        # Clients that ended in the last 2 minutes, so a caller still reads how they ended.
+        self._ended: dict[tuple[int, float], tuple[float, TrackedClient]] = {}
         self._launches: dict[str, tuple[str, float]] = {}  # tracker id -> (username, at)
         self._listeners: list[Callable[[str, dict], None]] = []
         self._tick_hooks: list[Callable[[list[TrackedClient]], None]] = []
@@ -200,8 +204,12 @@ class ClientTracker:
             return list(self._clients.values())
 
     def get(self, key: tuple[int, float]) -> TrackedClient | None:
+        """A running client, or one that ended in the last 2 minutes."""
         with self._lock:
-            return self._clients.get(key)
+            client = self._clients.get(key)
+            if client is None and key in self._ended:
+                client = self._ended[key][1]
+            return client
 
     def snapshots(self) -> list[dict]:
         with self._lock:
@@ -282,8 +290,11 @@ class ClientTracker:
 
         with self._lock:
             ended = [c for key, c in self._clients.items() if key not in live]
+            now = time.time()
             for client in ended:
                 self._clients.pop(client.key, None)
+                self._ended[client.key] = (now, client)
+            self._ended = {k: v for k, v in self._ended.items() if now - v[0] < 120}
             for key, process in live.items():
                 if key not in self._clients:
                     self._clients[key] = TrackedClient(pid=key[0], create_time=key[1], process=process)
@@ -327,8 +338,13 @@ class ClientTracker:
                     client_history.add_recent_server(client.username, facts.place_id, facts.job_id)
                 # A client already in a game when we first saw it didn't just join.
                 if client.followed:
+                    activity_log.record("joined", client.username, f"place {facts.place_id}")
+                    outage.got_through()
                     self._emit("joined", client.snapshot())
             client.followed = True
+            if facts.challenged and not client.challenge_noted and client.username:
+                client.challenge_noted = True
+                self._note_challenge(client.username)
 
         client.hwnd = main_window(client.pid, windows)
         try:
@@ -352,6 +368,18 @@ class ClientTracker:
         else:
             client.memory_high_ticks = 0
 
+    def _note_challenge(self, username: str) -> None:
+        """The client's log says Roblox wants a human check: the account is locked."""
+        if self._manager is None:
+            return
+        from features import account_standing
+
+        try:
+            if account_standing.set_standing(self._manager, username, account_standing.LOCKED):
+                self._manager.save_accounts()
+        except Exception as exc:
+            print(f"[WARNING] Could not mark {username} as locked: {type(exc).__name__}: {exc}")
+
     def memory_high(self, client: TrackedClient) -> bool:
         return bool(self.memory_limit_mb) and client.memory_high_ticks >= MEMORY_TICKS
 
@@ -365,6 +393,8 @@ class ClientTracker:
             client_history.add_crash(
                 client.username, kind, facts.reason, facts.place_id, client.uptime,
             )
+            plain = disconnect_reasons.plain(facts.reason)
+            activity_log.record_once("dropped", client.username, f"{kind}: {plain}" if plain else kind)
             # The autopsy: what the client's log said last, cleaned of anything secret.
             print(
                 f"[WARNING] Roblox client for {name} {kind} after "
