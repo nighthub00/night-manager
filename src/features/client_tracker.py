@@ -104,7 +104,15 @@ class TrackedClient:
             "rss_mb": self.rss_mb,
             "private_mb": self.private_mb,
             "log_path": self.tail.path if self.tail else "",
+            **_frames(self.pid),
         }
+
+
+def _frames(pid: int) -> dict:
+    from features import frame_timing
+
+    stats = frame_timing.stats(pid)
+    return {"fps": stats.get("fps", 0.0), "fps_low": stats.get("low", 0.0)} if stats else {}
 
 
 def main_window(pid: int, windows: list[int] | None = None) -> int:

@@ -243,9 +243,14 @@ _ROOM_MIN_PERCENT = 92.0
 def room_for_client(account: str) -> tuple[bool, str]:
     """Whether one more client fits in the PC's memory right now, and why not."""
     settings = settings_store.load()
-    if not settings.get("wait_for_room", True):
-        return True, ""
     if account in (settings.get("full_quality_accounts") or []):
+        return True, ""
+    from features import memory_guard
+
+    held, why = memory_guard.holding()
+    if held:
+        return False, why
+    if not settings.get("wait_for_room", True):
         return True, ""
     clients = client_tracker.get_tracker().clients()
     if not clients:

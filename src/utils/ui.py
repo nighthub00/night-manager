@@ -10,6 +10,7 @@ import copy
 import ctypes
 from ctypes import wintypes
 import hashlib
+import html
 import json
 import os
 import re
@@ -117,6 +118,10 @@ import features.keep_awake as keep_awake_mod
 import features.outage as outage_mod
 import features.roblox_leftovers as roblox_leftovers_mod
 import features.sessions as sessions_mod
+import features.cpu_topology as cpu_topology_mod
+import features.frame_timing as frame_timing_mod
+import features.tuner as tuner_mod
+import features.windows_check as windows_check_mod
 import features.vault_throttle as vault_throttle_mod
 import features.themes as themes_mod
 
@@ -1788,6 +1793,12 @@ class _ClientCard(QFrame):
             f"CPU {snapshot.get('cpu_percent', 0):.0f}%",
             f"RAM {snapshot.get('rss_mb', 0) / 1024:.1f} GB",
         ]
+        if snapshot.get("fps"):
+            parts.insert(1, f"{snapshot['fps']:.0f} FPS (1% low {snapshot.get('fps_low', 0):.0f})")
+        if limits.get("placement") == "fast":
+            parts.append("fast cores")
+        elif limits.get("placement") == "background":
+            parts.append("background cores")
         if limits.get("cpu_cap"):
             parts.append(f"capped {limits['cpu_cap']}%")
         if limits.get("efficiency"):
@@ -6083,6 +6094,99 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             "Pages a background client's memory out now and then. Its RAM use drops; it pages back in as used.",
             indent=18,
         ))
+        f.addLayout(_sub_indent(_chk(
+            "limits_load_shield", "Load shield",
+            "While a client is loading or teleporting, background clients get half their CPU share,\n"
+            "so the loading one gets in faster.", default=True,
+        )))
+
+        f.addWidget(_sec("CORES"))
+        plan = cpu_topology_mod.cached_plan()
+        f.addWidget(_note(
+            plan.summary + ("" if plan.useful else " Core placement is off on this PC.")
+            + ("" if not plan.useful else " Uses Windows CPU sets: a preference, so Windows can still "
+               "borrow a busy core.")
+        ))
+        placement_chk = _chk(
+            "limits_core_placement", "Core placement",
+            "The client you play and main accounts on the fast cores, background clients on the others.\n"
+            "Works with or without the limits above.",
+        )
+        placement_chk.setEnabled(plan.useful)
+        f.addWidget(placement_chk)
+
+        f.addWidget(_sec("MEMORY GUARD"))
+        f.addWidget(_note(
+            "When the PC's memory stays above this for 30 s, the newest background client is closed "
+            "(at most one a minute; never the one you play or a main account). Auto-Rejoin waits until "
+            "memory is 8 points lower before bringing it back."
+        ))
+        f.addLayout(_row(
+            "Close a client above", _spin("memory_guard_percent", 0, 98, 0, " %", "Off"),
+            "Memory use (percent of RAM) the guard keeps the PC under. 90 is a good start.",
+        ))
+
+        f.addWidget(_sec("FRAME TIMING"))
+        f.addWidget(_note(
+            "Real FPS and 1% low on each client card, read from Windows' own graphics events (what "
+            "PresentMon reads; nothing goes into Roblox). Needs administrator rights or the "
+            "\"Performance Log Users\" group. Direct3D clients only (Roblox's default)."
+        ))
+        f.addWidget(_chk(
+            "frame_timing_enabled", "Show FPS on client cards", "",
+            on_change=lambda _v: self._on_frame_timing_toggled(),
+        ))
+        ft_row = QHBoxLayout()
+        self._frame_timing_status = QLabel("")
+        self._frame_timing_status.setWordWrap(True)
+        self._frame_timing_status.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        ft_row.addWidget(self._frame_timing_status, 1)
+        self._frame_timing_allow = QPushButton("Allow...")
+        self._frame_timing_allow.setToolTip("Adds your Windows user to Performance Log Users (asks for admin once).")
+        self._frame_timing_allow.clicked.connect(self._on_frame_timing_allow)
+        ft_row.addWidget(self._frame_timing_allow)
+        f.addLayout(ft_row)
+
+        f.addWidget(_sec("TUNER"))
+        f.addWidget(_note(
+            "Watches the client you play. Watch only reports when it gets choppy; Act also steps "
+            "background clients' CPU down (to 75%, 50%, 25% of their share) and back up after a "
+            "minute of smooth play. With frame timing it reads the 1% low, without it CPU starvation."
+        ))
+        tuner_row = QHBoxLayout()
+        tuner_row.addWidget(QLabel("Mode"))
+        tuner_row.addStretch(1)
+        self._tuner_combo = QComboBox()
+        for label, value in (("Off", tuner_mod.OFF), ("Watch", tuner_mod.WATCH), ("Act", tuner_mod.ACT)):
+            self._tuner_combo.addItem(label, value)
+        self._tuner_combo.setCurrentIndex(max(0, self._tuner_combo.findData(tuner_mod.mode())))
+        self._tuner_combo.currentIndexChanged.connect(
+            lambda _i: actions.save_ui_setting("tuner_mode", self._tuner_combo.currentData())
+        )
+        tuner_row.addWidget(self._tuner_combo)
+        f.addLayout(tuner_row)
+        f.addLayout(_row(
+            "Smooth means a 1% low of at least", _spin("tuner_target_low", 10, 240, 40, " FPS"),
+            "Below this 1% low frame rate the played client counts as choppy (frame timing only).",
+        ))
+        self._tuner_status = QLabel("")
+        self._tuner_status.setWordWrap(True)
+        self._tuner_status.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        f.addWidget(self._tuner_status)
+        self._perf_status_timer = QTimer(self)
+        self._perf_status_timer.setInterval(2000)
+        self._perf_status_timer.timeout.connect(self._update_perf_status)
+        self._perf_status_timer.start()
+        self._update_perf_status()
+
+        f.addWidget(_sec("WINDOWS CHECK"))
+        f.addWidget(_note("Windows settings that slow many clients down: page file, power, Game Bar, GPU scheduling, disk."))
+        wc_btn = QPushButton("Check Windows Settings...")
+        wc_btn.clicked.connect(self._show_windows_check)
+        wc_row = QHBoxLayout()
+        wc_row.addWidget(wc_btn)
+        wc_row.addStretch(1)
+        f.addLayout(wc_row)
 
         f.addWidget(_sec("WINDOWS"))
         f.addWidget(_chk(
@@ -7821,6 +7925,100 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             ),
             lambda result: self._bridge.chromium_done.emit(result),
         )
+
+    # Tier 3: frame timing, tuner, Windows check
+
+    def _on_frame_timing_toggled(self) -> None:
+        timing = frame_timing_mod.get()
+        timing.error = ""          # try again with the new setting
+        if not actions.get_ui_setting("frame_timing_enabled", False):
+            timing.stop()
+        self._update_perf_status()
+
+    def _on_frame_timing_allow(self) -> None:
+        if not frame_timing_mod.allow():
+            _show_error(self, "Frame Timing", "Windows didn't add you to Performance Log Users.")
+            return
+        _show_info(
+            self, "Frame Timing",
+            "If you allowed the admin prompt, sign out of Windows and back in (or restart), then "
+            "turn on \"Show FPS on client cards\" again.",
+        )
+
+    def _update_perf_status(self) -> None:
+        if not hasattr(self, "_tuner_status") or not self._tuner_status.isVisible():
+            return
+        timing = frame_timing_mod.get()
+        enabled = bool(actions.get_ui_setting("frame_timing_enabled", False))
+        if timing.running:
+            text = "Reading frame times."
+        elif timing.error == "needs permission":
+            text = "Needs permission: click Allow..., then sign out of Windows and back in."
+        elif timing.error:
+            text = f"Not running: {timing.error}."
+        elif enabled:
+            text = "Starts with the first Roblox client."
+        else:
+            text = "Off."
+        self._frame_timing_status.setText(text)
+        self._frame_timing_allow.setVisible(
+            timing.error == "needs permission" and not frame_timing_mod.is_admin()
+        )
+        mode = tuner_mod.mode()
+        if mode == tuner_mod.OFF:
+            self._tuner_status.setText("")
+            return
+        reading = tuner_mod.reading()
+        parts = []
+        if reading.get("choppy") is None:
+            parts.append("Waiting for a client you play.")
+        else:
+            parts.append(("Choppy: " if reading["choppy"] else "Smooth: ") + reading.get("why", ""))
+        if mode == tuner_mod.ACT:
+            parts.append(f"Background share {int(tuner_mod.factor() * 100)}%.")
+        last = tuner_mod.events()[-1:] if tuner_mod.events() else []
+        if last:
+            parts.append(time.strftime("%H:%M", time.localtime(last[0][0])) + " " + last[0][1])
+        self._tuner_status.setText("  ".join(parts))
+
+    def _show_windows_check(self) -> None:
+        findings = windows_check_mod.run()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Windows Check")
+        dialog.resize(560, 0)
+        lay = QVBoxLayout(dialog)
+        warns = windows_check_mod.warnings_count(findings)
+        head = QLabel(f"{warns} thing(s) to change." if warns else "Nothing here slows your clients down.")
+        head.setStyleSheet("font-weight: 600;")
+        lay.addWidget(head)
+        colors = {windows_check_mod.OK: SUCCESS, windows_check_mod.WARN: WARN, windows_check_mod.INFO: MUTED}
+        marks = {windows_check_mod.OK: "OK", windows_check_mod.WARN: "Change", windows_check_mod.INFO: "Note"}
+        grid = QGridLayout()
+        for row, finding in enumerate(findings):
+            mark = QLabel(marks[finding.status])
+            mark.setStyleSheet(f"color: {colors[finding.status]}; font-weight: 600;")
+            grid.addWidget(mark, row, 0, Qt.AlignmentFlag.AlignTop)
+            text = QLabel(f"<b>{html.escape(finding.title)}</b>: {html.escape(finding.detail)}"
+                          + (f"<br><span style='color:{MUTED}'>{html.escape(finding.fix)}</span>" if finding.fix else ""))
+            text.setWordWrap(True)
+            grid.addWidget(text, row, 1)
+            if finding.key == "plan" and finding.status == windows_check_mod.WARN:
+                button = QPushButton("Use High Performance")
+                button.clicked.connect(lambda _c=False: (
+                    _show_info(dialog, "Power Plan", "High performance is on.") if windows_check_mod.set_high_performance()
+                    else _show_error(dialog, "Power Plan", "Windows didn't switch the power plan.")
+                ))
+                grid.addWidget(button, row, 2, Qt.AlignmentFlag.AlignTop)
+            elif finding.open_target:
+                button = QPushButton("Open")
+                button.clicked.connect(lambda _c=False, t=finding.open_target: windows_check_mod.open_target(t))
+                grid.addWidget(button, row, 2, Qt.AlignmentFlag.AlignTop)
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+        close = QPushButton("Close")
+        close.clicked.connect(dialog.accept)
+        lay.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)
+        dialog.exec()
 
     # Tier 2: streamer mode, vault, sign-ins, automatic backups
 

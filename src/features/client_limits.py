@@ -12,6 +12,12 @@ job's cap off, and every limit is taken back when NIGHT MANAGER exits (`release_
 The background planner (`plan_tick`, a client-tracker hook) limits clients you aren't playing:
 never the one in front, one still loading or not responding, or an account marked as main.
 A limit you set on one client by hand wins over the planner for that limit.
+
+From 1.5.0 (RoALT 1.7 ports): efficiency mode also lowers disk and GPU priority; core
+placement puts the played client on the fast cores and the rest on the others
+(`cpu_topology`); the load shield halves the background share while a client is loading;
+the tuner scales it down while the played client runs choppy; the memory guard closes the
+newest background client when the PC's memory stays too full.
 """
 
 from __future__ import annotations
@@ -24,7 +30,7 @@ from ctypes import wintypes
 import psutil
 
 import features.settings_store as settings_store
-from features import client_tracker
+from features import client_tracker, cpu_topology, frame_timing, memory_guard, tuner
 
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _psapi = ctypes.WinDLL("psapi", use_last_error=True)
@@ -33,6 +39,12 @@ _PROCESS_TERMINATE = 0x0001
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_SET_INFORMATION = 0x0200
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_PROCESS_SET_LIMITED_INFORMATION = 0x2000
+_PROCESS_IO_PRIORITY = 33
+_IO_PRIORITY_LOW = 1
+_IO_PRIORITY_NORMAL = 2
+_GPU_PRIORITY_BELOW_NORMAL = 1
+_GPU_PRIORITY_NORMAL = 2
 
 _JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION = 15
 _JOB_OBJECT_CPU_RATE_CONTROL_ENABLE = 0x1
@@ -57,6 +69,18 @@ _kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 _kernel32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
 _kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
 _psapi.EmptyWorkingSet.argtypes = [wintypes.HANDLE]
+_kernel32.SetProcessDefaultCpuSets.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG), wintypes.ULONG]
+_kernel32.SetProcessDefaultCpuSets.restype = wintypes.BOOL
+_ntdll = ctypes.WinDLL("ntdll")
+_ntdll.NtSetInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.ULONG]
+_ntdll.NtSetInformationProcess.restype = ctypes.c_long
+try:
+    _gdi32 = ctypes.WinDLL("gdi32")
+    _set_gpu_priority = _gdi32.D3DKMTSetProcessSchedulingPriorityClass
+    _set_gpu_priority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+    _set_gpu_priority.restype = ctypes.c_long
+except (OSError, AttributeError):
+    _set_gpu_priority = None
 
 
 class _CpuRateControl(ctypes.Structure):
@@ -112,6 +136,7 @@ class ClientLimits:
         self.cpu_cap = 0          # percent of the whole CPU, 0 = none
         self.efficiency = False
         self.affinity = 0         # bitmask, 0 = all cores
+        self.placement = ""       # "", "fast" or "background"
         self.last_trim = time.monotonic()
 
 
@@ -177,6 +202,15 @@ def set_efficiency(key: tuple[int, float], enabled: bool) -> bool:
         _kernel32.SetProcessInformation(
             handle, _PROCESS_MEMORY_PRIORITY, ctypes.byref(priority), ctypes.sizeof(priority),
         )
+        # Disk: low I/O priority, so the played client's loads go first.
+        io = wintypes.ULONG(_IO_PRIORITY_LOW if enabled else _IO_PRIORITY_NORMAL)
+        _ntdll.NtSetInformationProcess(handle, _PROCESS_IO_PRIORITY, ctypes.byref(io), ctypes.sizeof(io))
+        # GPU: below-normal scheduling priority for its frames.
+        if _set_gpu_priority is not None:
+            try:
+                _set_gpu_priority(handle, _GPU_PRIORITY_BELOW_NORMAL if enabled else _GPU_PRIORITY_NORMAL)
+            except OSError:
+                pass
     if ok:
         state.efficiency = bool(enabled)
     return ok
@@ -192,6 +226,21 @@ def set_affinity(key: tuple[int, float], mask: int) -> bool:
         if not handle or not _kernel32.SetProcessAffinityMask(handle, (mask & full) or full):
             return False
     state.affinity = mask
+    return True
+
+
+def set_placement(key: tuple[int, float], placement: str) -> bool:
+    """Steers the client's threads to the fast or the background CPU sets ("" = any core)."""
+    state = _state(key)
+    if state.placement == placement:
+        return True
+    plan = cpu_topology.cached_plan()
+    ids = {"fast": plan.fast, "background": plan.background}.get(placement, []) if plan.useful else []
+    array = (wintypes.ULONG * max(1, len(ids)))(*ids)
+    with _Handle(key, _PROCESS_SET_LIMITED_INFORMATION) as handle:
+        if not handle or not _kernel32.SetProcessDefaultCpuSets(handle, array if ids else None, len(ids)):
+            return False
+    state.placement = placement
     return True
 
 
@@ -229,8 +278,9 @@ def applied_of(key) -> dict:
     with _LOCK:
         state = _applied.get(key)
         if state is None:
-            return {"cpu_cap": 0, "efficiency": False, "affinity": 0}
-        return {"cpu_cap": state.cpu_cap, "efficiency": state.efficiency, "affinity": state.affinity}
+            return {"cpu_cap": 0, "efficiency": False, "affinity": 0, "placement": ""}
+        return {"cpu_cap": state.cpu_cap, "efficiency": state.efficiency, "affinity": state.affinity,
+                "placement": state.placement}
 
 
 def _forget(live: set) -> None:
@@ -250,11 +300,29 @@ def fair_cpu_cap(background_count: int) -> int:
     return max(2, min(25, round(80 / background_count)))
 
 
+LOADING_STATES = ("starting", "joining", "teleporting")
+
+
+def played_pid() -> int:
+    return _played_pid
+
+
+def _frame_timing_tick(clients: list, settings: dict) -> None:
+    timing = frame_timing.get()
+    if settings.get("frame_timing_enabled", False) and clients:
+        if not timing.running and not timing.error:
+            timing.start()
+        timing.set_pids({client.pid for client in clients})
+    elif timing.running:
+        timing.stop()
+
+
 def plan_tick(clients: list) -> None:
     """Client-tracker hook: apply the background limits from settings."""
     live = {client.key for client in clients}
     _forget(live)
     settings = settings_store.load()
+    _frame_timing_tick(clients, settings)
     enabled = bool(settings.get("limits_background_enabled", False))
     # Main accounts (Full quality) keep running unlimited, as they keep their own graphics.
     exempt_accounts = set(settings.get("full_quality_accounts", []) or [])
@@ -273,9 +341,20 @@ def plan_tick(clients: list) -> None:
         and not client.hung
     ]
     background_keys = {client.key for client in background}
+    played = next((client for client in clients if client.pid == _played_pid), None)
+    tuner.tick(played, frame_timing.stats(_played_pid) if played else None)
     cap_setting = int(settings.get("limits_background_cpu_percent", 0) or 0)
     cap = cap_setting or fair_cpu_cap(len(background))
     use_cap = bool(settings.get("limits_background_cpu", True))
+    # Load shield: a client that is loading gets the CPU the background ones give up.
+    loading = any(client.state in LOADING_STATES and not client.hung for client in clients)
+    if loading and settings.get("limits_load_shield", True):
+        cap = max(2, cap // 2)
+    factor = tuner.factor()
+    if factor < 1.0:
+        cap = max(2, round(cap * factor))
+        use_cap = True
+    placement_on = bool(settings.get("limits_core_placement", False)) and cpu_topology.cached_plan().useful
     use_efficiency = bool(settings.get("limits_background_efficiency", True))
     trim_minutes = int(settings.get("limits_background_trim_minutes", 0) or 0)
 
@@ -291,8 +370,23 @@ def plan_tick(clients: list) -> None:
             if limited and trim_minutes:
                 if time.monotonic() - _state(key).last_trim >= trim_minutes * 60:
                     trim(key)
+            if placement_on:
+                if limited:
+                    set_placement(key, "background")
+                elif client.pid == _played_pid or client.username in exempt_accounts:
+                    set_placement(key, "fast")
+                else:
+                    set_placement(key, "")
+            elif _state(key).placement:
+                set_placement(key, "")
         except Exception as exc:
             print(f"[WARNING] Limits for Roblox PID {client.pid}: {type(exc).__name__}: {exc}")
+
+    try:
+        memory_guard.tick(clients, _played_pid, exempt_accounts,
+                          lambda client: client_tracker.get_tracker().close(client.key))
+    except Exception as exc:
+        print(f"[WARNING] Memory guard: {type(exc).__name__}: {exc}")
 
 
 def release_all() -> None:
@@ -305,6 +399,11 @@ def release_all() -> None:
             set_cpu_cap(key, 0)
             set_efficiency(key, False)
             set_affinity(key, 0)
+            set_placement(key, "")
         except Exception:
             pass
     _forget(set())
+    try:
+        frame_timing.stop()
+    except Exception:
+        pass

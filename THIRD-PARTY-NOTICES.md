@@ -13,7 +13,10 @@ policy, Roblox update checks, performance profiles and the release-signing schem
 (`features/outage.py`), account standing (`features/account_standing.py`) and the Roblox
 leftovers sweep (`features/roblox_leftovers.py`); and, from 1.4.0, the Windows-protected vault
 with its recovery code (`classes/encryption.py`), session refresh and the security checkup
-(`features/sessions.py`) and unlock throttling (`features/vault_throttle.py`).
+(`features/sessions.py`) and unlock throttling (`features/vault_throttle.py`); and, from 1.5.0,
+core placement (`features/cpu_topology.py`), the memory guard (`features/memory_guard.py`),
+frame timing (`features/frame_timing.py`), the tuner (`features/tuner.py`) and the Windows
+check (`features/windows_check.py`).
 
 ```
 MIT License
