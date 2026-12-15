@@ -16,8 +16,8 @@ A limit you set on one client by hand wins over the planner for that limit.
 From 1.5.0 (RoALT 1.7 ports): efficiency mode also lowers disk and GPU priority; core
 placement puts the played client on the fast cores and the rest on the others
 (`cpu_topology`); the load shield halves the background share while a client is loading;
-the tuner scales it down while the played client runs choppy; the memory guard closes the
-newest background client when the PC's memory stays too full.
+the tuner scales it down while the played client runs choppy. The memory recycler
+(`memory_recycler`) runs from the same tick.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from ctypes import wintypes
 import psutil
 
 import features.settings_store as settings_store
-from features import client_tracker, cpu_topology, frame_timing, memory_guard, tuner
+from features import client_tracker, cpu_topology, frame_timing, memory_recycler, tuner
 
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _psapi = ctypes.WinDLL("psapi", use_last_error=True)
@@ -301,6 +301,7 @@ def fair_cpu_cap(background_count: int) -> int:
 
 
 LOADING_STATES = ("starting", "joining", "teleporting")
+RAM_TRIM_SECONDS = 15
 
 
 def played_pid() -> int:
@@ -382,11 +383,21 @@ def plan_tick(clients: list) -> None:
         except Exception as exc:
             print(f"[WARNING] Limits for Roblox PID {client.pid}: {type(exc).__name__}: {exc}")
 
+    # The RAM trim (Settings > Advanced): every loaded client over the size, every 15 s.
+    if settings.get("optimize_roblox_ram", False):
+        trim_over = int(settings.get("optimize_roblox_ram_limit_mb", 750) or 750)
+        for client in clients:
+            if (client.state == "in game" and client.uptime >= 180 and client.rss_mb >= trim_over
+                    and time.monotonic() - _state(client.key).last_trim >= RAM_TRIM_SECONDS):
+                try:
+                    trim(client.key)
+                except Exception as exc:
+                    print(f"[WARNING] RAM trim for Roblox PID {client.pid}: {type(exc).__name__}: {exc}")
+
     try:
-        memory_guard.tick(clients, _played_pid, exempt_accounts,
-                          lambda client: client_tracker.get_tracker().close(client.key))
+        memory_recycler.tick(clients, _played_pid, memory_recycler.exempt_accounts(settings), settings=settings)
     except Exception as exc:
-        print(f"[WARNING] Memory guard: {type(exc).__name__}: {exc}")
+        print(f"[WARNING] Memory recycler: {type(exc).__name__}: {exc}")
 
 
 def release_all() -> None:

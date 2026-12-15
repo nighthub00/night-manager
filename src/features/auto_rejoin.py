@@ -91,10 +91,6 @@ def _get_roblox_processes(force: bool = False) -> dict[int, tuple[float, psutil.
     return presence_mod.get_roblox_processes(force=force)
 
 
-def _get_roblox_pids(force: bool = False) -> set[int]:
-    return set(_get_roblox_processes(force=force))
-
-
 def _identity_matches(
     identity: RobloxProcessIdentity,
     processes: dict[int, tuple[float, psutil.Process]] | None = None,
@@ -113,6 +109,8 @@ def _terminate_process(
 ) -> tuple[bool, str]:
     pid, create_time = identity
     last_detail = ""
+    # Ours to close: the tracker must not count it as a crash.
+    client_tracker.get_tracker().mark_closing(identity)
 
     for attempt in range(1, 4):
         processes = _get_roblox_processes(force=True)
@@ -225,7 +223,7 @@ _TROUBLE_LABELS = {
     "disconnected": "Disconnect detected",
     "crashed": "Client crashed or was closed",
     "hung": "Client not responding",
-    "memory": "Client over the memory limit",
+    "memory": "Restarted to free memory",
     "left": "Left the game",
 }
 # Troubles a relaunch can't fix; rejoining would make them worse.
@@ -237,34 +235,26 @@ _STOPS = {
 }
 # Waiting for memory: launch anyway after this long, so a full PC never stalls rejoins forever.
 _ROOM_WAIT_MAX_SECONDS = 600.0
-_ROOM_MIN_PERCENT = 92.0
 
 
 def room_for_client(account: str) -> tuple[bool, str]:
-    """Whether one more client fits in the PC's memory right now, and why not."""
+    """Whether one more client fits in the PC's memory right now, and why not. The same
+    measure as the launch check (memory_recycler.room_for), so both agree."""
+    from features import memory_recycler
+
     settings = settings_store.load()
     if account in (settings.get("full_quality_accounts") or []):
         return True, ""
-    from features import memory_guard
-
-    held, why = memory_guard.holding()
-    if held:
-        return False, why
     if not settings.get("wait_for_room", True):
         return True, ""
     clients = client_tracker.get_tracker().clients()
     if not clients:
         return True, ""
-    try:
-        memory = psutil.virtual_memory()
-    except (psutil.Error, OSError):
+    room = memory_recycler.room_for(1, clients)
+    if room.fits:
         return True, ""
-    sizes = [c.private_mb for c in clients if c.private_mb > 0]
-    need = max(700.0, (sum(sizes) / len(sizes)) if sizes else 900.0) * 1.15
-    available = memory.available / 1048576
-    if memory.percent < _ROOM_MIN_PERCENT or available >= need:
-        return True, ""
-    return False, f"memory {memory.percent:.0f}% used, {available:.0f} MB free, about {need:.0f} MB needed"
+    return False, (f"memory {room.percent:.0f}% used, {room.available_mb:.0f} MB free, "
+                   f"about {room.need_mb:.0f} MB needed")
 
 
 def _signed_in_elsewhere(reason: str) -> bool:
@@ -552,7 +542,10 @@ class AutoRejoinWorker:
             self._last_reason = facts.reason if facts else ""
 
         if not identity or not _identity_matches(identity):
-            # Gone. Its log says whether the player left or Roblox dropped it.
+            # Gone. The memory recycler may have closed it to free memory: same server.
+            if client is not None and client.recycle:
+                return "memory", self._log_server(facts, place_id)
+            # Otherwise its log says whether the player left or Roblox dropped it.
             if facts and facts.disconnected and facts.left and not facts.teleporting:
                 return "left", ""
             if facts and facts.disconnected:
@@ -868,7 +861,8 @@ class AutoRejoinWorker:
                 else:
                     if not self._wait_for_room():
                         break
-                    if not in_outage:
+                    # A restart to free memory is ours, not a failing account.
+                    if not in_outage and trouble != "memory":
                         _breaker_note(self.account)
                     ok = self._launch_and_track(
                         str(user_id),

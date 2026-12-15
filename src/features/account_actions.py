@@ -34,6 +34,7 @@ import features.presence as presence_mod
 import features.settings_store as settings_store_mod
 import features.window_grid as window_grid_mod
 from utils.app_paths import get_app_dir, get_data_dir
+from utils.atomic_file import write_json_atomic
 
 # Paths
 _DATA_DIR = get_data_dir()
@@ -101,23 +102,7 @@ def clear_recent_games() -> None:
 
 def _write_recent_games(games: list[dict]) -> None:
     os.makedirs(_DATA_DIR, exist_ok=True)
-    descriptor, temp_path = tempfile.mkstemp(
-        prefix=".recent_games.", suffix=".tmp", dir=_DATA_DIR
-    )
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as f:
-            json.dump(games, f, indent=2)
-        os.replace(temp_path, _RECENT_GAMES_FILE)
-    except Exception:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
-        raise
+    write_json_atomic(_RECENT_GAMES_FILE, games)
 
 # UI settings persistence
 
@@ -2382,6 +2367,14 @@ def kill_roblox() -> OperationResult:
                 data={"requested": 0, "closed": 0, "remaining": []},
             )
 
+        # Closed on purpose: the tracker must not count these as crashes.
+        try:
+            from features import client_tracker
+            tracker = client_tracker.get_tracker()
+            for pid, (create_time, _process) in processes.items():
+                tracker.mark_closing((pid, create_time))
+        except Exception as exc:
+            print(f"[WARNING] Kill all: clients not marked as closed on purpose: {exc}")
         failed: dict[int, str] = {}
         for pid in pids:
             try:

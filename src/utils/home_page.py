@@ -2,7 +2,7 @@
 utils/home_page.py
 Home: the one page for playing. A slim status strip (accounts, clients in game, Auto-Rejoin,
 memory, CPU) and a banner when something needs you (an outage, a banned or locked account,
-memory held by the guard). Below it, the account list on the left and a dock on the right:
+a client being restarted to free memory). Below it, the account list on the left and a dock on the right:
 Play (the launch box), Discover (game charts), Servers (a game's public servers) and Live
 (running clients, what happened lately, window actions).
 

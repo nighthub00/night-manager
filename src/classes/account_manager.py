@@ -1370,7 +1370,11 @@ class RobloxAccountManager:
         if launched:
             # The tracker names this client after the account before its log says who it is.
             from features.client_tracker import get_tracker
-            get_tracker(self).note_launch(username, getattr(launched, "data", None))
+            get_tracker(self).note_launch(
+                username, getattr(launched, "data", None),
+                target={"place_id": str(game_id or ""), "private_server": str(private_server_id or ""),
+                        "job_id": str(job_id or "")},
+            )
         if launched and self.accounts[username].get('cookie_valid') is not True:
             with self._accounts_lock:
                 self.accounts[username]['cookie_valid'] = True

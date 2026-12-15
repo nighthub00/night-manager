@@ -25,13 +25,12 @@ import win32process
 
 from features import activity_log, client_history, disconnect_reasons, outage, roblox_logs
 import features.presence as presence_mod
-import features.settings_store as settings_store
 
 TICK_SECONDS = 2.0
 # Ticks (about 2 s each) a window must not respond in a row to count as hung: one minute.
 HANG_TICKS = 30
-# Memory samples in a row over the limit before a restart, so one spike isn't enough.
-MEMORY_TICKS = 3
+# A client that never got into a game and ended within this long crashed while loading.
+LOADING_SECONDS = 300
 _user32 = ctypes.windll.user32
 _user32.IsHungAppWindow.argtypes = [ctypes.c_void_p]
 _user32.IsHungAppWindow.restype = ctypes.c_bool
@@ -52,6 +51,7 @@ class TrackedClient:
     rss_mb: float = 0.0
     cpu_percent: float = 0.0
     closing: bool = False
+    recycle: bool = False      # the memory recycler wants it restarted (Auto-Rejoin does it)
     seen_joins: int = 0
     followed: bool = False
     challenge_noted: bool = False
@@ -161,9 +161,16 @@ def classify_end(client: TrackedClient) -> str:
         return "left"
     if facts.disconnected:
         return "disconnected"
-    if client.tail is None or not facts.joins:
-        return "closed"
+    if client.tail is None:
+        return "closed"     # no log: nothing says how it ended
+    # Gone without its window being closed, ours or the player's: it crashed, also one
+    # that never reached a game (Roblox Home, or still loading).
     return "crashed"
+
+
+def crashed_while_loading(client: TrackedClient) -> bool:
+    """It never got into a game and lived only a few minutes."""
+    return not client.facts.in_game and client.uptime < LOADING_SECONDS
 
 
 class ClientTracker:
@@ -174,12 +181,12 @@ class ClientTracker:
         # Clients that ended in the last 2 minutes, so a caller still reads how they ended.
         self._ended: dict[tuple[int, float], tuple[float, TrackedClient]] = {}
         self._launches: dict[str, tuple[str, float]] = {}  # tracker id -> (username, at)
+        self._targets: dict[str, dict] = {}   # username -> where we last launched it
         self._listeners: list[Callable[[str, dict], None]] = []
         self._tick_hooks: list[Callable[[list[TrackedClient]], None]] = []
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._cpu_count = max(1, psutil.cpu_count() or 1)
-        self.memory_limit_mb = 0
 
     # lifecycle
 
@@ -229,8 +236,12 @@ class ClientTracker:
 
     # launches and closing
 
-    def note_launch(self, username: str, launch_data) -> None:
-        """A launch we started: its tracker id names the account before its log does."""
+    def note_launch(self, username: str, launch_data, target: dict | None = None) -> None:
+        """A launch we started: its tracker id names the account before its log does, and
+        `target` (place_id, private_server, job_id) is where a restart sends it back."""
+        if target is not None and username:
+            with self._lock:
+                self._targets[username] = dict(target)
         if not isinstance(launch_data, dict):
             return
         tracker_id = str(launch_data.get("browser_tracker_id") or "")
@@ -239,6 +250,11 @@ class ClientTracker:
                 self._launches[tracker_id] = (username, time.time())
                 cutoff = time.time() - 3600
                 self._launches = {k: v for k, v in self._launches.items() if v[1] >= cutoff}
+
+    def launch_target(self, username: str) -> dict | None:
+        with self._lock:
+            target = self._targets.get(username)
+            return dict(target) if target else None
 
     def mark_closing(self, key: tuple[int, float]) -> None:
         with self._lock:
@@ -295,7 +311,6 @@ class ClientTracker:
             return {}
 
     def tick(self) -> None:
-        self.memory_limit_mb = int(settings_store.get("recovery_memory_limit_mb", 0) or 0)
         processes = presence_mod.get_roblox_processes(force=True)
         live = {(pid, data[0]): data[1] for pid, data in processes.items()}
         uid_map = self._uid_map()
@@ -374,11 +389,6 @@ class ClientTracker:
                 client.cpu_percent = min(100.0, process.cpu_percent(interval=None) / self._cpu_count)
             except (psutil.Error, OSError):
                 pass
-        limit = int(self.memory_limit_mb or 0)
-        if limit and client.private_mb >= limit:
-            client.memory_high_ticks += 1
-        else:
-            client.memory_high_ticks = 0
 
     def _note_challenge(self, username: str) -> None:
         """The client's log says Roblox wants a human check: the account is locked."""
@@ -393,7 +403,8 @@ class ClientTracker:
             print(f"[WARNING] Could not mark {username} as locked: {type(exc).__name__}: {exc}")
 
     def memory_high(self, client: TrackedClient) -> bool:
-        return bool(self.memory_limit_mb) and client.memory_high_ticks >= MEMORY_TICKS
+        """The memory recycler asked for this client to be restarted."""
+        return client.recycle
 
     def _on_ended(self, client: TrackedClient) -> None:
         kind = classify_end(client)
@@ -406,13 +417,31 @@ class ClientTracker:
                 client.username, kind, facts.reason, facts.place_id, client.uptime,
             )
             plain = disconnect_reasons.plain(facts.reason)
-            activity_log.record_once("dropped", client.username, f"{kind}: {plain}" if plain else kind)
-            # The autopsy: what the client's log said last, cleaned of anything secret.
-            print(
-                f"[WARNING] Roblox client for {name} {kind} after "
-                f"{int(client.uptime // 60)} min"
-                + (f" ({facts.reason})" if facts.reason else "")
-            )
+            loading = kind == "crashed" and crashed_while_loading(client)
+            if loading and facts.auth_failed:
+                # Roblox refused the sign-in (a cookie that ran out): no memory story here.
+                snapshot["auth_failed"] = True
+                activity_log.record_once("dropped", client.username, "couldn't sign in to Roblox")
+                print(f"[WARNING] Roblox client for {name} couldn't sign in (its log shows an auth error)")
+            elif loading:
+                from features import memory_recycler
+
+                memory = memory_recycler.peak_percent(30.0)
+                snapshot["loading"] = True
+                snapshot["memory_percent"] = memory
+                activity_log.record_once("dropped", client.username, f"crashed while loading ({memory:.0f}% memory)")
+                print(
+                    f"[WARNING] Roblox client for {name} crashed while loading after "
+                    f"{int(client.uptime)} s (PC memory {memory:.0f}% used)"
+                )
+            else:
+                activity_log.record_once("dropped", client.username, f"{kind}: {plain}" if plain else kind)
+                # The autopsy: what the client's log said last, cleaned of anything secret.
+                print(
+                    f"[WARNING] Roblox client for {name} {kind} after "
+                    f"{int(client.uptime // 60)} min"
+                    + (f" ({facts.reason})" if facts.reason else "")
+                )
             if client.tail is not None and kind != "disconnected":
                 lines = client.tail.tail(12)
                 if lines:

@@ -447,10 +447,6 @@ def _get_roblox_processes() -> dict[int, tuple[float, psutil.Process]]:
     return get_roblox_processes()
 
 
-def _get_roblox_pids() -> set[int]:
-    return set(_get_roblox_processes())
-
-
 def _build_uid_map(manager) -> dict[str, str]:
     result: dict[str, str] = {}
     accounts_lock = getattr(manager, "_accounts_lock", None)

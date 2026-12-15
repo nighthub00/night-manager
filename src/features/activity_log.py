@@ -39,6 +39,7 @@ KINDS = {
     "closed_all": "Closed all clients",
     "waiting": "Waiting for room",
     "guarded": "Closed by memory guard",
+    "recycled": "Restarted to free memory",
 }
 
 

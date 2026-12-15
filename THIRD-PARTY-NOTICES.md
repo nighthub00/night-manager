@@ -14,7 +14,8 @@ policy, Roblox update checks, performance profiles and the release-signing schem
 leftovers sweep (`features/roblox_leftovers.py`); and, from 1.4.0, the Windows-protected vault
 with its recovery code (`classes/encryption.py`), session refresh and the security checkup
 (`features/sessions.py`) and unlock throttling (`features/vault_throttle.py`); and, from 1.5.0,
-core placement (`features/cpu_topology.py`), the memory guard (`features/memory_guard.py`),
+core placement (`features/cpu_topology.py`), the memory guard (since 1.11.0 the memory recycler,
+`features/memory_recycler.py`),
 frame timing (`features/frame_timing.py`), the tuner (`features/tuner.py`) and the Windows
 check (`features/windows_check.py`); and, from 1.6.0, the command palette
 (`utils/command_palette.py`), the command line (`features/cli.py`) and the server browser

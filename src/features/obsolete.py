@@ -1,7 +1,8 @@
 """
 features/obsolete.py
 Leftovers of features NIGHT MANAGER no longer has, removed once at startup: the Daily Claim
-databases and its settings (removed in 1.3.0). Touches nothing else.
+databases and its settings (removed in 1.3.0), and the memory guard's setting (1.11.0: the
+memory recycler took its place and takes over its percent). Touches nothing else.
 """
 
 from __future__ import annotations
@@ -31,9 +32,17 @@ def clean() -> int:
                 print(f"[WARNING] Could not remove old {name + suffix}: {exc}")
     settings = settings_store.load()
     stale = [key for key in settings if key.startswith(SETTING_PREFIXES)]
-    if stale:
+    guard = settings.get("memory_guard_percent")
+    if stale or guard is not None:
         for key in stale:
             settings.pop(key, None)
+        settings.pop("memory_guard_percent", None)
+        try:
+            guard = int(guard or 0)
+        except (TypeError, ValueError):
+            guard = 0
+        if guard and "memory_recycler_percent" not in settings:
+            settings["memory_recycler_percent"] = max(50, min(98, guard))
         settings_store.replace(settings)
         removed += len(stale)
     if removed:

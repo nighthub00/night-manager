@@ -18,10 +18,6 @@ from features.window_operations import show_window_async
 
 _ENFORCE_INTERVAL = 1.0
 
-def _get_roblox_pids() -> set[int]:
-    return set(presence_mod.get_roblox_processes())
-
-
 def _get_roblox_hwnds_for_pid(pid: int, expected_titles: set[str] | None = None) -> list[int]:
     titles = expected_titles or {"Roblox"}
     hwnds = []

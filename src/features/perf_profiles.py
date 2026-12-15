@@ -26,6 +26,8 @@ FIELDS = {
     "limits_background_trim_minutes": (int, 0, 240, 0),
     "free_resize_enabled": (bool, None, None, False),
     "recovery_memory_limit_mb": (int, 0, 65536, 0),
+    "memory_recycler_enabled": (bool, None, None, True),
+    "memory_recycler_percent": (int, 50, 98, 85),
     "window_grid_max_width": (int, 0, 7680, 0),
     "window_grid_max_height": (int, 0, 4320, 0),
 }
@@ -38,7 +40,9 @@ LABELS = {
     "limits_background_efficiency": "Efficiency mode in the background",
     "limits_background_trim_minutes": "Trim background memory every (min)",
     "free_resize_enabled": "Free resizing",
-    "recovery_memory_limit_mb": "Restart over memory (MB)",
+    "recovery_memory_limit_mb": "Restart a client over (MB)",
+    "memory_recycler_enabled": "Restart clients before memory runs out",
+    "memory_recycler_percent": "Restart when PC memory is above (%)",
     "window_grid_max_width": "Window Grid max tile width",
     "window_grid_max_height": "Window Grid max tile height",
 }
