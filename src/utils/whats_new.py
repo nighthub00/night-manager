@@ -12,6 +12,24 @@ from __future__ import annotations
 
 # version -> list of (title, text); newest version first.
 NOTES: dict[str, list[tuple[str, str]]] = {
+    "1.11.1": [
+        (
+            "One client per account",
+            ("Joining with an account that is already in that game leaves it running instead of "
+            "opening a second copy that signs the first one out. Sending it somewhere else closes "
+            "the old client first, and a second click while it is still starting is ignored."),
+        ),
+        (
+            "Multi Roblox turns on right after Windows starts",
+            ("Roblox's own tray app starts with Windows. NIGHT MANAGER now waits for it to close "
+            "before turning on Multi Roblox, so you no longer get \"Roblox is still running\"."),
+        ),
+        (
+            "No more freeze with Discord logging on",
+            ("Two background tasks could wait on each other while writing to the log and freeze "
+            "the window. Fixed."),
+        ),
+    ],
     "1.11.0": [
         (
             "Clients restart before memory runs out",

@@ -31,6 +31,8 @@ TICK_SECONDS = 2.0
 HANG_TICKS = 30
 # A client that never got into a game and ended within this long crashed while loading.
 LOADING_SECONDS = 300
+# A launch counts as still starting this long, until a client of that account shows up.
+PENDING_SECONDS = 60.0
 _user32 = ctypes.windll.user32
 _user32.IsHungAppWindow.argtypes = [ctypes.c_void_p]
 _user32.IsHungAppWindow.restype = ctypes.c_bool
@@ -146,6 +148,15 @@ def foreground_pid() -> int:
         return 0
 
 
+def _alive(key: tuple[int, float]) -> bool:
+    pid, create_time = key
+    try:
+        process = psutil.Process(pid)
+        return process.is_running() and abs(process.create_time() - create_time) <= 0.01
+    except (psutil.Error, OSError):
+        return False
+
+
 def classify_end(client: TrackedClient) -> str:
     """How a client that is gone ended: closed (by us), left, disconnected, hung or crashed."""
     facts = client.facts
@@ -182,6 +193,8 @@ class ClientTracker:
         self._ended: dict[tuple[int, float], tuple[float, TrackedClient]] = {}
         self._launches: dict[str, tuple[str, float]] = {}  # tracker id -> (username, at)
         self._targets: dict[str, dict] = {}   # username -> where we last launched it
+        # username -> when we launched it, until a client of that account shows up or ends.
+        self._pending: dict[str, float] = {}
         self._listeners: list[Callable[[str, dict], None]] = []
         self._tick_hooks: list[Callable[[list[TrackedClient]], None]] = []
         self._stop = threading.Event()
@@ -242,6 +255,9 @@ class ClientTracker:
         if target is not None and username:
             with self._lock:
                 self._targets[username] = dict(target)
+        if username:
+            with self._lock:
+                self._pending[username] = time.time()
         if not isinstance(launch_data, dict):
             return
         tracker_id = str(launch_data.get("browser_tracker_id") or "")
@@ -255,6 +271,17 @@ class ClientTracker:
         with self._lock:
             target = self._targets.get(username)
             return dict(target) if target else None
+
+    def running_for(self, username: str) -> tuple[list[TrackedClient], bool]:
+        """The account's clients that still run and aren't being closed, and whether a
+        launch of it is still starting (no client tied to it yet). Checked against the
+        live process, not the last tick, so a client closed a moment ago doesn't count."""
+        with self._lock:
+            clients = [c for c in self._clients.values() if c.username == username and not c.closing]
+            pending_at = self._pending.get(username, 0.0)
+        alive = [c for c in clients if _alive(c.key)]
+        starting = bool(pending_at) and time.time() - pending_at < PENDING_SECONDS
+        return alive, starting
 
     def mark_closing(self, key: tuple[int, float]) -> None:
         with self._lock:
@@ -359,6 +386,7 @@ class ClientTracker:
                 name = launched[0]
             if name:
                 client.username = name
+                self._resolve_pending(client)
             if facts.joins != client.seen_joins and facts.in_game and facts.job_id:
                 client.seen_joins = facts.joins
                 if client.username:
@@ -406,7 +434,18 @@ class ClientTracker:
         """The memory recycler asked for this client to be restarted."""
         return client.recycle
 
+    def _resolve_pending(self, client: TrackedClient) -> None:
+        """A client of an account we launched showed up or ended: that launch is done.
+        A client that ended before its log named it may be that launch too."""
+        with self._lock:
+            names = [client.username] if client.username else list(self._pending)
+            for name in names:
+                at = self._pending.get(name)
+                if at is not None and client.create_time >= at - 5:
+                    self._pending.pop(name, None)
+
     def _on_ended(self, client: TrackedClient) -> None:
+        self._resolve_pending(client)
         kind = classify_end(client)
         snapshot = client.snapshot()
         snapshot["kind"] = kind

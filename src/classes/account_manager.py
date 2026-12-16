@@ -124,6 +124,9 @@ class RobloxAccountManager:
         self._accounts_lock = threading.RLock()
         self._browser_setup_lock = threading.Lock()
         self._pre_launch_hook = None
+        # One launch of an account at a time: a second click waits, then sees the first.
+        self._launch_locks: dict[str, threading.Lock] = {}
+        self._launch_locks_guard = threading.Lock()
 
         if self.encryption_config.is_encryption_enabled():
             method = self.encryption_config.get_encryption_method()
@@ -1302,10 +1305,93 @@ class RobloxAccountManager:
         print(f"[SUCCESS] Deleted account: {username}")
         return True
     
-    def launch_roblox(self, username, game_id="", private_server_id="", launcher_preference="default", job_id="", custom_launcher_path=""):
-        """Launch Roblox game with specified account"""
+    def _account_launch_lock(self, username) -> threading.Lock:
+        with self._launch_locks_guard:
+            lock = self._launch_locks.get(username)
+            if lock is None:
+                lock = self._launch_locks[username] = threading.Lock()
+            return lock
+
+    def _check_running_client(self, username, game_id, private_server_id, job_id):
+        """One account runs one client: Roblox signs the older one out ("joined from
+        another device"). None when the launch may go on (after closing a client that is
+        in the wrong place), else the result to return without launching."""
+        from features import client_tracker
+
+        tracker = client_tracker.get_tracker(self)
+        clients, starting = tracker.running_for(username)
+        if not clients and not starting:
+            return None
+        target = tracker.launch_target(username)
+        wants_home = not game_id and not private_server_id and not job_id
+        disconnected = any(c.state == "disconnected" for c in clients)
+        if wants_home:
+            same = True
+        elif job_id:
+            same = bool(clients) and all(c.facts.job_id == str(job_id) for c in clients)
+        elif target is not None:
+            same = (str(target.get("place_id") or "") == str(game_id or "")
+                    and str(target.get("private_server") or "") == str(private_server_id or ""))
+        else:
+            # Started outside this app: only its log says where it is.
+            same = (not private_server_id and bool(clients)
+                    and all(c.facts.place_id == str(game_id or "") for c in clients))
+        if same and not disconnected:
+            where = "open" if wants_home else "in that game"
+            if not clients:
+                where = "starting"
+            print(f"[INFO] {username} is already {where}; not launching a second client")
+            return OperationResult.success(
+                f"{username} is already {where}.",
+                data={"already_running": True},
+            )
+        if not clients:
+            print(f"[INFO] {username} is still starting; not launching a second client")
+            return OperationResult.failure(
+                "ACCOUNT_STILL_STARTING",
+                "Account Still Starting",
+                f"Roblox for {username} is still starting. Try again in a moment.",
+                retryable=True,
+            )
+        for client in clients:
+            print(f"[INFO] Closing {username}'s running client (PID {client.pid}) before launching it again")
+            if not tracker.close(client.key, timeout=8.0):
+                return OperationResult.failure(
+                    "OLD_CLIENT_STILL_RUNNING",
+                    "Old Client Still Running",
+                    f"{username}'s running Roblox client could not be closed, so a second one "
+                    "was not launched.",
+                    retryable=True,
+                )
+        return None
+
+    def launch_roblox(self, username, game_id="", private_server_id="", launcher_preference="default", job_id="", custom_launcher_path="", duplicate_guard=True):
+        """Launch Roblox game with specified account. With duplicate_guard, an account that
+        already runs is left alone when it is where this launch would send it, and closed
+        first when it is elsewhere (Auto-Rejoin closes its own clients and passes False)."""
         if username not in self.accounts:
             print(f"[ERROR] Account '{username}' not found")
+            return OperationResult.failure(
+                "ACCOUNT_NOT_FOUND",
+                "Account Not Found",
+                f"The account '{username}' is no longer available.",
+            )
+
+        with self._account_launch_lock(username):
+            if duplicate_guard:
+                try:
+                    blocked = self._check_running_client(username, game_id, private_server_id, job_id)
+                except Exception as exc:
+                    print(f"[WARNING] Running-client check skipped: {type(exc).__name__}: {exc}")
+                    blocked = None
+                if blocked is not None:
+                    return blocked
+            return self._launch_roblox_now(
+                username, game_id, private_server_id, launcher_preference, job_id, custom_launcher_path,
+            )
+
+    def _launch_roblox_now(self, username, game_id, private_server_id, launcher_preference, job_id, custom_launcher_path):
+        if username not in self.accounts:
             return OperationResult.failure(
                 "ACCOUNT_NOT_FOUND",
                 "Account Not Found",
@@ -1375,11 +1461,13 @@ class RobloxAccountManager:
                 target={"place_id": str(game_id or ""), "private_server": str(private_server_id or ""),
                         "job_id": str(job_id or "")},
             )
-        if launched and self.accounts[username].get('cookie_valid') is not True:
+        if launched:
             with self._accounts_lock:
-                self.accounts[username]['cookie_valid'] = True
-                self.accounts[username].pop('valid', None)
-                self.save_accounts()
+                account = self.accounts.get(username)
+                if isinstance(account, dict) and account.get('cookie_valid') is not True:
+                    account['cookie_valid'] = True
+                    account.pop('valid', None)
+                    self.save_accounts()
         return launched
 
     def set_account_note(self, username, note):

@@ -302,10 +302,14 @@ def tray_apps() -> dict[int, tuple[float, psutil.Process]]:
     return found
 
 
-def close_tray_apps(min_age: float = 10.0) -> int:
+def close_tray_apps(min_age: float = 10.0, wait: float = 0.0) -> int:
     """Ends the Roblox tray apps a closed client leaves behind (about 150 MB each; with
-    several clients one is left per close). Never a game client or one with a window."""
+    several clients one is left per close). Never a game client or one with a window.
+    wait: seconds to wait for them to exit. A kill only asks Windows to end the process,
+    so a caller that checks right after (Multi Roblox at start-up, when Roblox's own
+    --launch-to-tray autostart is still up) must wait or it still sees the tray app."""
     closed = 0
+    killed: list[psutil.Process] = []
     now = time.time()
     for pid, (create_time, process) in tray_apps().items():
         if now - create_time < min_age:
@@ -313,8 +317,14 @@ def close_tray_apps(min_age: float = 10.0) -> int:
         try:
             process.kill()
             closed += 1
+            killed.append(process)
         except (OSError, psutil.Error):
             continue
+    if killed and wait > 0:
+        try:
+            psutil.wait_procs(killed, timeout=wait)
+        except (OSError, psutil.Error):
+            pass
     if closed:
         print(f"[INFO] Closed {closed} Roblox tray app(s) left behind by closed clients")
     return closed

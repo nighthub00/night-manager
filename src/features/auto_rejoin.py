@@ -416,6 +416,8 @@ class AutoRejoinWorker:
                 launcher_preference=settings.get("roblox_launcher", "default"),
                 job_id=job_id,
                 custom_launcher_path=settings.get("custom_roblox_launcher_path", ""),
+                # Auto-Rejoin closes or adopts the account's clients itself.
+                duplicate_guard=False,
             )
             if not ok:
                 return False
@@ -486,6 +488,25 @@ class AutoRejoinWorker:
                 "new Roblox process to the account."
             )
             return False
+
+    def _other_launch_client(self, tracker, user_id: str) -> set[RobloxProcessIdentity]:
+        """The account's running clients. When someone else just launched it (a Join from
+        the app, while this one was closing the old client), waits for that client to
+        start, so it is adopted rather than signed out by a second launch."""
+        deadline = time.monotonic() + client_tracker.PENDING_SECONDS + 5
+        while True:
+            found = find_running_processes_for_user(self.manager, user_id)
+            if found or self._stop.is_set() or time.monotonic() >= deadline:
+                return found
+            try:
+                starting = tracker.running_for(self.account)[1]
+            except Exception:
+                starting = False
+            if not starting:
+                return found
+            self._emit("Waiting for a client launched elsewhere to start")
+            if self._stop.wait(2.0):
+                return found
 
     def _is_in_game(
         self,
@@ -843,10 +864,7 @@ class AutoRejoinWorker:
                     rejoin_jid = job_id
                 else:
                     rejoin_jid = job_id if job_id else game_id
-                existing_processes = find_running_processes_for_user(
-                    self.manager,
-                    str(user_id),
-                )
+                existing_processes = self._other_launch_client(tracker, str(user_id))
                 if existing_processes:
                     self._owned_processes = existing_processes
                     self._process_identity = max(

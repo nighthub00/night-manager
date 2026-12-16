@@ -156,9 +156,13 @@ class WebhookStdoutInterceptor:
             if self._orig is not None:
                 self._orig.write(text)
             self._buf += text
-            while "\n" in self._buf:
-                line, self._buf = self._buf.split("\n", 1)
-                self._handle(line.rstrip("\r"))
+            if "\n" not in self._buf:
+                return len(text)
+            *lines, self._buf = self._buf.split("\n")
+        # Outside the lock: _handle reads the webhook URL from the account data, whose lock a
+        # thread may hold while it prints. Holding both, in opposite orders, froze the app.
+        for line in lines:
+            self._handle(line.rstrip("\r"))
         return len(text)
 
     def flush(self) -> None:
@@ -329,17 +333,20 @@ class WebhookStderrInterceptor:
             if self._orig is not None:
                 self._orig.write(text)
             self._buf += text
-            while "\n" in self._buf:
-                line, self._buf = self._buf.split("\n", 1)
-                line = line.rstrip("\r")
-                if line.strip():
-                    if not any(line.startswith(prefix) for prefix in ("[ERROR]", "[WARNING]", "[INFO]", "[SUCCESS]")):
-                        line = f"[ERROR] {line}"
-                    if self._stdout is not None:
-                        if hasattr(self._stdout, "_handle"):
-                            self._stdout._handle(line)
-                        else:
-                            self._stdout.write(line + "\n")
+            if "\n" not in self._buf:
+                return len(text)
+            *lines, self._buf = self._buf.split("\n")
+        # Outside the lock, like the stdout side: _handle takes the account data's lock.
+        for line in lines:
+            line = line.rstrip("\r")
+            if line.strip():
+                if not any(line.startswith(prefix) for prefix in ("[ERROR]", "[WARNING]", "[INFO]", "[SUCCESS]")):
+                    line = f"[ERROR] {line}"
+                if self._stdout is not None:
+                    if hasattr(self._stdout, "_handle"):
+                        self._stdout._handle(line)
+                    else:
+                        self._stdout.write(line + "\n")
         return len(text)
 
     def flush(self) -> None:

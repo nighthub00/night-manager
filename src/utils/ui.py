@@ -5142,7 +5142,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             return
 
         if self._mr_method == "default":
-            roblox_running = actions.is_roblox_running()
+            # A tray app counts too when tray cleanup is off: enable_multi_roblox then
+            # refuses it, so offer to close it here rather than fail with an error.
+            roblox_running = actions.is_roblox_running() or (
+                not actions.load_ui_settings().get("close_roblox_tray_apps", True)
+                and bool(presence_mod.tray_apps())
+            )
             if roblox_running:
                 reply = QMessageBox.question(
                     self,
