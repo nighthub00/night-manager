@@ -93,6 +93,7 @@ import features.diagnostics as diagnostics
 import features.discord_alerts as discord_alerts_mod
 import features.discord_rpc as discord_rpc_mod
 import features.favorites as favorites_mod
+import features.friends as friends_mod
 import features.free_resize as free_resize_mod
 import features.groups as groups
 import features.headless_manager as headless_manager_mod
@@ -3623,6 +3624,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         buttons.addWidget(close_btn)
         lay.addLayout(buttons)
         dialog.exec()
+        dialog.deleteLater()   # its own lambdas keep it alive otherwise
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -6057,6 +6059,14 @@ class AccountManagerUIQt(QMainWindow): # Main Window
              "Each account gets a new Roblox session so its cookie never runs out. Running accounts are skipped; "
              "an exported copy of the old cookie stops working.",
              _toggle("refresh_sessions_enabled"))
+        _row(c, "Connect my accounts",
+             "Makes your accounts Roblox connections of each other: one main account with the others, "
+             "or everyone with everyone.",
+             _button("Connect...", lambda: self._show_connect_dialog()))
+        _row(c, "Accept requests between my accounts",
+             "Every 10 minutes each account accepts connection requests from your other saved accounts. "
+             "Requests from anyone else are left alone.",
+             _toggle("friends_auto_accept", on_change=self._on_friends_auto_accept))
 
         c = _card(col, "Backups")
         _row(c, "Backup file", "Every account with its sign-in, in a password-protected file.",
@@ -8167,6 +8177,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._bell_btn.set_unread(False)
         dialog = _WhatsNewDialog(self, APP_VERSION, notes, open_settings=lambda: self._open_settings(2))
         dialog.exec()
+        dialog.deleteLater()   # its own lambdas keep it alive otherwise
 
     def _open_settings(self, category_page: int) -> None:
         self._show_page(4)
@@ -8206,6 +8217,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             ("Next client", lambda: self._cycle_client(1), "focus switch"),
             ("Previous client", lambda: self._cycle_client(-1), "focus switch"),
             ("Activity log", self._show_activity_log, "history events"),
+            ("Open Connect Accounts", lambda: self._show_connect_dialog(), "connect my accounts friends connections add accept"),
             ("Crash history", self._show_crash_history, "crashes"),
             ("Windows check", self._show_windows_check, "power page file game bar"),
             ("Toggle Streamer Mode", self._toggle_streamer_mode, "hide names"),
@@ -8711,6 +8723,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         close.clicked.connect(dialog.accept)
         lay.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)
         dialog.exec()
+        dialog.deleteLater()   # its own lambdas keep it alive otherwise
 
     # Tier 2: streamer mode, vault, sign-ins, automatic backups
 
@@ -8791,6 +8804,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         done.clicked.connect(dialog.accept)
         lay.addWidget(done)
         dialog.exec()
+        dialog.deleteLater()   # its own lambdas keep it alive otherwise
 
     def _on_vault_button(self) -> None:
         if self.manager.vault_enabled():
@@ -8908,6 +8922,44 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 activity_log_mod.record("signin", username, f"session refresh: {result.message}")
 
         threading.Thread(target=_work, daemon=True, name="SessionRefresh").start()
+
+    def _friends_tick(self, settings: dict | None = None, force: bool = False) -> None:
+        """Auto-accept: requests between the user's own accounts, every 10 minutes."""
+        settings = actions.load_ui_settings() if settings is None else settings
+        if getattr(self, "_friends_pass_running", False):
+            return
+        due = friends_mod.auto_accept_due(settings, getattr(self, "_friends_last_pass", 0.0))
+        if not due and not (force and settings.get("friends_auto_accept", False)):
+            return
+        self._friends_last_pass = time.time()
+        self._friends_pass_running = True
+        stop = self._friends_stop = threading.Event()
+
+        def _work():
+            try:
+                for receiver, requester in friends_mod.accept_own_requests(self.manager, stop=stop):
+                    activity_log_mod.record("connections", receiver, f"accepted {requester}'s request")
+            except Exception as exc:
+                print(f"[WARNING] Connections: auto-accept stopped: {type(exc).__name__}: {exc}")
+            finally:
+                self._friends_pass_running = False
+
+        threading.Thread(target=_work, daemon=True, name="FriendsAutoAccept").start()
+
+    def _on_friends_auto_accept(self, on: bool) -> None:
+        if on:
+            self._friends_tick(force=True)
+        elif getattr(self, "_friends_stop", None) is not None:
+            self._friends_stop.set()    # a pass that is running stops at its next step
+
+    def _show_connect_dialog(self, usernames: list[str] | None = None, main: str = "") -> None:
+        if len(self.manager.accounts) < 2:
+            _show_info(self, "Connect Accounts", "Add at least two accounts first.")
+            return
+        picked = usernames if usernames and len(usernames) > 1 else None
+        dialog = _ConnectAccountsDialog(self, picked, main)
+        dialog.exec()
+        dialog.deleteLater()   # its own lambdas keep it alive otherwise
 
     def _auto_backup_tick(self, settings: dict) -> None:
         if not backup_mod.auto_due(settings) or getattr(self, "_auto_backup_running", False):
@@ -9044,6 +9096,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         buttons.addWidget(save_btn)
         lay.addLayout(buttons)
         dialog.exec()
+        dialog.deleteLater()   # its own lambdas keep it alive otherwise
 
     def _on_sett_switch_encryption(self):
         method_labels = {"hardware": "Hardware", "password": "Password", "none": "No Encryption"}
@@ -11259,6 +11312,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._start_cookie_validator()
         self._night_report_tick(settings)
         self._refresh_sessions_tick(settings, now)
+        self._friends_tick(settings)
         self._auto_backup_tick(settings)
         shutdown_at = float(settings.get("auto_shutdown_at", 0) or 0)
         if shutdown_at and now >= shutdown_at:
@@ -12594,6 +12648,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         buttons.addWidget(close_btn)
         lay.addLayout(buttons)
         dialog.exec()
+        dialog.deleteLater()   # its own lambdas keep it alive otherwise
 
     # Settings helpers for the Performance / Recovery / Automation pages
     def _pick_accounts(self, key: str, title: str, note: str, label_attr: str) -> None:
@@ -13633,6 +13688,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         act_checkup.setEnabled(not is_multi)
         act_signout = menu.addAction("Sign Out Other Sessions...")
         act_signout.setEnabled(not is_multi)
+        act_connect = menu.addAction("Connect Accounts...")
         menu.addSeparator()
         act_remove = menu.addAction("Remove Account")
 
@@ -13641,6 +13697,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._on_security_checkup(username)
         elif chosen == act_signout:
             self._on_sign_out_others(username)
+        elif chosen == act_connect:
+            self._show_connect_dialog(multi_sel if is_multi else None, "" if is_multi else username)
         elif chosen == act_join:
             self._on_join_place()
         elif chosen == act_note:
@@ -14029,6 +14087,239 @@ _DLG_STYLE = f"""
     QPushButton:hover   {{ background: {SELECT}; }}
     QPushButton:pressed {{ background: {ACCENT_SOFT}; }}
 """
+
+
+class _ConnectAccountsDialog(QDialog):
+    """Connect Accounts: makes the picked accounts Roblox connections of each other, one main
+    account with the others or everyone with everyone (features/friends.py does the work)."""
+
+    _TONES = {
+        friends_mod.CONNECTED: SUCCESS, friends_mod.WERE_CONNECTED: MUTED,
+        friends_mod.WAITING: WARN, friends_mod.NEEDS_CHECK: WARN,
+        friends_mod.FAILED: DANGER, friends_mod.SKIPPED: FAINT,
+    }
+
+    def __init__(self, main_window, picked: list[str] | None = None, main: str = ""):
+        super().__init__(main_window)
+        self._main = main_window
+        self._job = None
+        self._wanted_main = main
+        self.setWindowTitle("Connect Accounts")
+        self.setModal(True)
+        self.resize(580, 640)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+        title = QLabel("Connect your accounts")
+        title.setStyleSheet(f"font-size: 18px; font-weight: 600; color: {TEXT};")
+        lay.addWidget(title)
+        sub = QLabel("Your accounts become Roblox connections of each other. Each request is accepted "
+                     "by the other account straight away.")
+        sub.setWordWrap(True)
+        sub.setStyleSheet(f"color: {MUTED};")
+        lay.addWidget(sub)
+
+        saved_mode = str(actions.get_ui_setting("connect_mode", friends_mod.MODE_MAIN) or friends_mod.MODE_MAIN)
+        self._radio_main = QRadioButton("One main account with each of the others")
+        self._radio_all = QRadioButton("Everyone with everyone")
+        (self._radio_all if saved_mode == friends_mod.MODE_ALL else self._radio_main).setChecked(True)
+        main_row = QHBoxLayout()
+        main_row.addWidget(self._radio_main)
+        main_row.addStretch(1)
+        self._main_box = QComboBox()
+        self._main_box.setMinimumWidth(180)
+        main_row.addWidget(self._main_box)
+        lay.addLayout(main_row)
+        lay.addWidget(self._radio_all)
+
+        list_head = QHBoxLayout()
+        head = QLabel("ACCOUNTS")
+        head.setStyleSheet(f"color: {FAINT}; font-size: 10px; font-weight: 600; letter-spacing: 1px;")
+        list_head.addWidget(head)
+        list_head.addStretch(1)
+        for text, state in (("All", True), ("None", False)):
+            link = QPushButton(text)
+            link.setObjectName("linkButton")
+            link.setCursor(Qt.CursorShape.PointingHandCursor)
+            link.clicked.connect(lambda _=False, on=state: self._check_all(on))
+            list_head.addWidget(link)
+        lay.addLayout(list_head)
+        self._list = QListWidget()
+        chosen = set(picked or self._main.manager.accounts)
+        for name in self._main.manager.accounts:
+            item = QListWidgetItem(self._main._display_name(name))
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if name in chosen else Qt.CheckState.Unchecked)
+            problem = friends_mod.account_problem(self._main.manager.accounts.get(name))
+            if problem:
+                item.setCheckState(Qt.CheckState.Unchecked)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+                item.setToolTip(f"Left out: {problem}")
+            self._list.addItem(item)
+        lay.addWidget(self._list, 2)
+
+        self._count = QLabel("")
+        self._count.setWordWrap(True)
+        self._count.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        lay.addWidget(self._count)
+
+        self._tree = QTreeWidget()
+        self._tree.setHeaderLabels(["Accounts", "Result"])
+        self._tree.setRootIsDecorated(False)
+        self._tree.setColumnWidth(0, 250)
+        self._tree.hide()
+        lay.addWidget(self._tree, 3)
+        self._status = QLabel("")
+        self._status.setWordWrap(True)
+        self._status.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
+        lay.addWidget(self._status)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self._close_btn = QPushButton("Close")
+        self._close_btn.setObjectName("ghost")
+        self._close_btn.clicked.connect(self.reject)
+        buttons.addWidget(self._close_btn)
+        self._go = QPushButton("Connect")
+        self._go.setObjectName("primary")
+        self._go.setDefault(True)
+        self._go.setMinimumWidth(120)
+        self._go.clicked.connect(self._on_go)
+        buttons.addWidget(self._go)
+        lay.addLayout(buttons)
+
+        self._list.itemChanged.connect(lambda _item: self._refresh())
+        self._radio_main.toggled.connect(lambda _on: self._refresh())
+        self._main_box.currentIndexChanged.connect(lambda _i: self._update_count())
+        self._refresh()
+
+    def _checked(self) -> list[str]:
+        return [self._list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self._list.count())
+                if self._list.item(i).checkState() == Qt.CheckState.Checked]
+
+    def _check_all(self, on: bool) -> None:
+        for i in range(self._list.count()):
+            item = self._list.item(i)
+            if item.flags() & Qt.ItemFlag.ItemIsEnabled:
+                item.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+    def _mode(self) -> str:
+        return friends_mod.MODE_MAIN if self._radio_main.isChecked() else friends_mod.MODE_ALL
+
+    def _refresh(self) -> None:
+        names = self._checked()
+        current = self._main_box.currentData() or self._wanted_main
+        if current not in names:
+            mains = actions.get_ui_setting("full_quality_accounts", []) or []
+            current = next((n for n in mains if n in names), names[0] if names else "")
+        self._main_box.blockSignals(True)
+        self._main_box.clear()
+        for name in names:
+            self._main_box.addItem(self._main._display_name(name), name)
+        index = self._main_box.findData(current)
+        self._main_box.setCurrentIndex(max(index, 0))
+        self._main_box.blockSignals(False)
+        self._main_box.setEnabled(self._radio_main.isChecked() and bool(names) and self._job is None)
+        self._update_count()
+
+    def _update_count(self) -> None:
+        count = len(self._checked())
+        pairs = friends_mod.pair_count(count, self._mode())
+        if pairs == 0:
+            self._count.setText("Pick at least two accounts.")
+            self._go.setEnabled(self._job is not None)   # Stop stays usable
+            return
+        self._go.setEnabled(True)
+        seconds = pairs * (friends_mod.SEND_GAP_SECONDS + friends_mod.ACCEPT_GAP_SECONDS + 1)
+        text = (f"{count} accounts, {pairs} pair{'s' if pairs != 1 else ''}. "
+                f"Up to {max(1, round(seconds / 60))} min; pairs already connected are skipped.")
+        if pairs > 50:
+            text += " Many requests in a row can make Roblox ask for human checks."
+        self._count.setText(text)
+
+    def _set_running(self, running: bool) -> None:
+        for widget in (self._list, self._radio_main, self._radio_all):
+            widget.setEnabled(not running)
+        self._main_box.setEnabled(not running and self._radio_main.isChecked())
+        self._go.setText("Stop" if running else "Connect")
+        self._go.setEnabled(True)
+
+    def _on_go(self) -> None:
+        if self._job is not None:
+            self._job.stop()
+            self._go.setEnabled(False)
+            self._status.setText("Stopping after this pair...")
+            return
+        names, mode = self._checked(), self._mode()
+        main = self._main_box.currentData() or ""
+        # The worker only holds a weak reference: a dialog closed mid-run is freed on the UI
+        # thread, never by the worker dropping the last reference.
+        bridge, me = self._main._bridge, weakref.ref(self)
+
+        def _to_ui(call):
+            def _run():
+                dialog = me()
+                if dialog is not None and isValid(dialog):
+                    call(dialog)
+            bridge.ui_call.emit(_run)
+
+        job = friends_mod.ConnectJob(
+            self._main.manager, names, mode, main,
+            on_pair=lambda done, total, result: _to_ui(lambda d: d._on_pair(done, total, result)),
+        )
+        if not job.pairs:
+            self._status.setText("Pick at least two accounts.")
+            return
+        actions.save_ui_setting("connect_mode", mode)
+        self._job = job
+        self._tree.clear()
+        self._tree.show()
+        self._set_running(True)
+        self._status.setText(f"Reading where {len(names)} accounts stand...")
+        print(f"[INFO] Connections: connecting {len(names)} accounts ({mode}), {len(job.pairs)} pairs")
+
+        def _work():
+            try:
+                results = job.run()
+            except Exception as exc:
+                print(f"[ERROR] Connections: {type(exc).__name__}: {exc}")
+                results = list(job.results)
+            text = friends_mod.summary(results)
+            if job.stopped and len(results) < len(job.pairs):
+                text = f"Stopped after {len(results)} of {len(job.pairs)} pairs: {text}"
+            activity_log_mod.record("connections", "", f"Connect: {text}")   # also when the dialog is gone
+            _to_ui(lambda d: d._on_done(results, text))
+
+        threading.Thread(target=_work, daemon=True, name="ConnectAccounts").start()
+
+    def _on_pair(self, done: int, total: int, result) -> None:
+        disp = self._main._display_name
+        text = result.label + (f": {result.detail}" if result.detail else "")
+        item = QTreeWidgetItem([f"{disp(result.first)} + {disp(result.second)}", text])
+        item.setForeground(1, QColor(self._TONES.get(result.outcome, TEXT)))
+        item.setToolTip(1, text)
+        self._tree.addTopLevelItem(item)
+        self._tree.scrollToItem(item)
+        if self._job is not None and not self._job.stopped:
+            self._status.setText(f"{done} of {total} pairs done...")
+
+    def _on_done(self, results, text: str) -> None:
+        self._job = None
+        self._set_running(False)
+        self._refresh()
+        checks = sum(1 for r in results if r.outcome == friends_mod.NEEDS_CHECK)
+        if checks:
+            text += (f".\n\nRoblox wants a human check before {'these' if checks > 1 else 'this'} "
+                     f"{checks} request{'s' if checks > 1 else ''} can go out. Send {'them' if checks > 1 else 'it'} yourself (in game, in "
+                     "the Roblox app or on roblox.com) and turn on \"Accept requests between my accounts\" in "
+                     "Settings > Data & Security, or run Connect again later.")
+        self._status.setText(text[:1].upper() + text[1:])
+
+    def reject(self) -> None:
+        if self._job is not None:
+            self._job.stop()
+        super().reject()
 
 
 class _AddedCard(QFrame):

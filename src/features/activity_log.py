@@ -40,6 +40,7 @@ KINDS = {
     "waiting": "Waiting for room",
     "guarded": "Closed by memory guard",
     "recycled": "Restarted to free memory",
+    "connections": "Connections",
 }
 
 

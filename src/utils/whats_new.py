@@ -12,6 +12,19 @@ from __future__ import annotations
 
 # version -> list of (title, text); newest version first.
 NOTES: dict[str, list[tuple[str, str]]] = {
+    "1.12.0": [
+        (
+            "Connect your accounts",
+            ("Make your accounts Roblox connections of each other in one go: one main account with "
+            "the others, or everyone with everyone. Right-click an account > Connect Accounts, or "
+            "Settings > Data & Security."),
+        ),
+        (
+            "Accept requests between your accounts",
+            ("Turn it on in Settings > Data & Security and each account accepts connection requests "
+            "from your other saved accounts every 10 minutes. Requests from anyone else are left alone."),
+        ),
+    ],
     "1.11.1": [
         (
             "One client per account",
